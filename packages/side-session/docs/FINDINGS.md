@@ -30,9 +30,9 @@ Get-ChildItem "$HOME\.kiro\sessions" -Recurse |
 ```
 
 ```
--a----     713 2026/7/31 22:42:08 ...\sessions\61b5b19737f0f8e7\sess_a51001a5-...\session.json
--a----   42996 2026/7/31 22:42:08 ...\sessions\61b5b19737f0f8e7\sess_a51001a5-...\messages.jsonl
--a---- 1946128 2026/7/31 22:42:08 ...\sessions\1a55680c8bb3f7d7\sess_732c2359-...\messages.jsonl
+-a----     713 2026/7/31 22:42:08 ...\sessions\61b5b19737f0f8e7\sess_aaaaaaaa-...\session.json
+-a----   42996 2026/7/31 22:42:08 ...\sessions\61b5b19737f0f8e7\sess_aaaaaaaa-...\messages.jsonl
+-a---- 1946128 2026/7/31 22:42:08 ...\sessions\1a55680c8bb3f7d7\sess_bbbbbbbb-...\messages.jsonl
 ```
 
 `messages.jsonl` 是**实时追加**的：上面这一行的时间戳就是本会话正在进行中的那一刻。所以「弹出瞬间复制一份」在磁盘层面是可行的，不需要任何 IDE 内部 API。
@@ -72,8 +72,8 @@ sample "d:\Tools\Kiro" wants 61b5b19737f0f8e7
 {
   "schemaVersion": "1.0.0",
   "dataModelVersion": 1,
-  "id": "sess_a51001a5-139c-4f47-9ee9-6a09b17d0b5d",
-  "title": "/goal 我想给我的kiro，开发一个辅助会话的功能...",
+  "id": "sess_aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa",
+  "title": "<session title, redacted>",
   "agentMode": "vibe",
   "workspacePaths": ["d:\\Tools\\Kiro"],
   "createdAt": "2026-07-31T14:38:45.809Z",
@@ -238,9 +238,9 @@ FOCUSED_KEY = "sessionPanels.focused";
 ```
 === ...\workspaceStorage\67c281f244443cd23cc351074c8b8713\state.vscdb (69632 bytes) ===
   key "sessionPanels.entries": found @ 18802
-      "sessionPanels.entries":[{"id":"sess_ce458de1-5e10-431c-a33c-896529e57842",
-                                "title":"Building /goal mode for Kiro","location":"sidebar"}],
-      "sessionPanels.focused":"sess_ce458de1-5e10-431c-a33c-896529e57842"
+      "sessionPanels.entries":[{"id":"sess_cccccccc-2222-4222-8222-cccccccccccc",
+                                "title":"<session title, redacted>","location":"sidebar"}],
+      "sessionPanels.focused":"sess_cccccccc-2222-4222-8222-cccccccccccc"
 ```
 
 条目结构：`{ id, title, location: 'sidebar' | 'editor', viewColumn? }`。

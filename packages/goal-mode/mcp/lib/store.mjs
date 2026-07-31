@@ -288,6 +288,11 @@ export class GoalStore {
     return withLock(`${this.statePath}.lock`, () => {
       const state = this.read();
       const result = mutator(state);
+      // Do not materialise an empty file. Hooks call update() on every turn just
+      // to look, and a stray empty slot file would show up as a real slot --
+      // inflating `list` and triggering the shared-slot collision warning for a
+      // session that never had a goal.
+      if (!state.active && (state.history?.length ?? 0) === 0 && !fs.existsSync(this.statePath)) return result;
       this.write(state);
       return result;
     });

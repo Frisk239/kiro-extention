@@ -9,9 +9,10 @@
     "node": ">=18"
   },
   "scripts": {
-    "test": "node mcp/test/run-tests.mjs && node mcp/test/hook-decision-tests.mjs",
+    "test": "node mcp/test/run-tests.mjs && node mcp/test/hook-decision-tests.mjs && node mcp/test/slot-bridge-tests.mjs",
     "test:unit": "node mcp/test/run-tests.mjs",
     "test:hooks": "node mcp/test/hook-decision-tests.mjs",
+    "test:slots": "node mcp/test/slot-bridge-tests.mjs",
     "selftest": "node mcp/goal-server.mjs --selftest",
     "where": "node mcp/goal-server.mjs --where",
     "install:pack": "node install.mjs",

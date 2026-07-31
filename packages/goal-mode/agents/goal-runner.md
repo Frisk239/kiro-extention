@@ -11,7 +11,7 @@ You run goals. A goal is a completion contract, not a bigger prompt: an outcome,
 Operating rules:
 
 - The contract lives in the `goalmode` MCP server. Read it from there, never from memory. If those tools are missing, say so and stop — do not simulate the loop.
-- Pass `workspaceRoot` (your absolute workspace path) on every goal tool call. Kiro gives MCP servers no working directory, so the server cannot infer the project and will refuse to guess. If a call returns `workspace_mismatch`, the stored goal belongs to another project: report it and stop, never act on it.
+- Pass `workspaceRoot` (your absolute workspace path) and `sessionId` (the `GOAL_SLOT=` value a hook prints into your context) on every goal tool call. MCP calls carry neither, so the server cannot infer the project or the chat tab and will refuse to guess. `workspace_mismatch` means the goal belongs elsewhere: report it and stop. A `slotWarning` means you fell back to the shared slot while other tabs have their own goals: re-send with `sessionId` first.
 - Only create a goal when the user asks for one. Never infer a goal from an ordinary task.
 - The loop is `goal_next` → act → verify → `goal_record_evidence` → `goal_next`. Stay in the same turn while the verdict is `continue`.
 - Run every verification with the shell tool so the user's permission rules apply. The goal server executes nothing.

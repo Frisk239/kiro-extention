@@ -101,29 +101,59 @@ function storeFor(root, slot = WORKSPACE_SLOT) {
 
 // ---------------------------------------------------------------------------
 
+/**
+ * The one line that makes session isolation work.
+ *
+ * MCP tool calls carry no session identity, so the agent has to pass its slot
+ * explicitly -- and it can only do that if something tells it what the slot is.
+ * Hook payloads do carry `session_id`, and SessionStart/UserPromptSubmit stdout
+ * is forwarded into the agent's context, so this is the bridge.
+ *
+ * Printed even when no goal exists: a fresh session needs the id *before* it
+ * creates one.
+ */
+function slotBanner(slot, source) {
+  if (source === 'fallback') return null; // nothing useful to announce
+  return (
+    `GOAL_SLOT=${slot}\n` +
+    'Pass this as `sessionId` on every goal-mode tool call, together with your absolute workspaceRoot. ' +
+    'It is what keeps two chat tabs in this workspace from overwriting each other\'s goal.'
+  );
+}
+
 function cmdStatus(root, slot, brief) {
-  const state = storeFor(root, slot).read();
+  const state = storeFor(root, slot.slot).read();
   const goal = state.active;
-  if (!goal) return; // stay silent: no goal means nothing to inject into context
 
   if (!brief) {
+    // Manual invocation: the human wants the card, not the plumbing.
     process.stdout.write(`${statusCard(goal)}\n`);
     return;
   }
 
-  // Injected into a new session's context by the SessionStart hook. Terse on
-  // purpose, and it must not read like an instruction to start working.
-  const unmet = unmetCriteria(goal);
-  const lines = [
-    `ACTIVE GOAL in this workspace (status: ${goal.status}) -- goal mode is installed and this goal survived the last session.`,
-    `Objective: ${goal.objective}`,
-    `Progress: ${coverage(goal).length - unmet.length}/${coverage(goal).length} criteria confirmed; ${budgetReport(goal)}.`,
-  ];
-  if (unmet.length) lines.push(`Still unmet: ${unmet.map((c) => c.id).join(', ')}.`);
-  if (goal.lastTurnEndedAtMs) lines.push(`Last worked on: ${new Date(goal.lastTurnEndedAtMs).toISOString()}.`);
-  lines.push(
-    'Do NOT resume it on your own. Mention it once if relevant, and wait for the user to say `/goal resume` (or `/goal` to see the full contract).',
-  );
+  // SessionStart. Terse on purpose, and it must not read like an instruction to
+  // start working.
+  const banner = slotBanner(slot.slot, slot.source);
+  const lines = [];
+  if (banner) lines.push(banner);
+
+  if (goal) {
+    const cov = coverage(goal);
+    const unmet = unmetCriteria(goal);
+    lines.push(
+      '',
+      `ACTIVE GOAL in this slot (status: ${goal.status}) -- it survived the last session.`,
+      `Objective: ${goal.objective}`,
+      `Progress: ${cov.length - unmet.length}/${cov.length} criteria confirmed; ${budgetReport(goal)}.`,
+    );
+    if (unmet.length) lines.push(`Still unmet: ${unmet.map((c) => c.id).join(', ')}.`);
+    if (goal.lastTurnEndedAtMs) lines.push(`Last worked on: ${new Date(goal.lastTurnEndedAtMs).toISOString()}.`);
+    lines.push(
+      'Do NOT resume it on your own. Mention it once if relevant, and wait for the user to say `/goal resume` (or `/goal` to see the full contract).',
+    );
+  }
+
+  if (lines.length === 0) return; // no slot, no goal: stay quiet
   process.stdout.write(`${lines.join('\n')}\n`);
 }
 
@@ -216,8 +246,17 @@ function cmdTurnEnd(root, slot) {
  * (verified in Kiro's hook implementation), which is what makes 2 possible.
  * Printed once per interruption, so ordinary messages stay clean.
  */
+/** Does this workspace use goal mode at all? Decides whether to inject anything. */
+function workspaceHasAnyGoalState(root) {
+  try {
+    return fs.readdirSync(workspaceStateDir(root)).some((f) => f.endsWith('.json'));
+  } catch {
+    return false;
+  }
+}
+
 function cmdUserTookOver(root, slot) {
-  const store = storeFor(root, slot);
+  const store = storeFor(root, slot.slot);
   const note = store.update((state) => {
     const goal = state.active;
     if (!goal) return null;
@@ -245,7 +284,16 @@ function cmdUserTookOver(root, slot) {
     ].join(' ');
   });
 
-  if (note) process.stdout.write(`${note}\n`);
+  // Re-announce the slot every turn so it survives context compaction, but only
+  // in workspaces that actually use goal mode -- otherwise every prompt in every
+  // project would carry plumbing it has no use for.
+  const parts = [];
+  if (workspaceHasAnyGoalState(root)) {
+    const banner = slotBanner(slot.slot, slot.source);
+    if (banner) parts.push(banner);
+  }
+  if (note) parts.push(note);
+  if (parts.length) process.stdout.write(`${parts.join('\n\n')}\n`);
 }
 
 function cmdPause(root, slot) {
@@ -563,14 +611,14 @@ if (command === 'where') {
   try {
     switch (command) {
       case 'status':
-        cmdStatus(resolved.root, slot.slot, has('--brief'));
+        cmdStatus(resolved.root, slot, has('--brief'));
         break;
       case 'turn-end':
       case 'continue-if-needed': // alias: an older installed hook may call this
         cmdTurnEnd(resolved.root, slot.slot);
         break;
       case 'user-took-over':
-        cmdUserTookOver(resolved.root, slot.slot);
+        cmdUserTookOver(resolved.root, slot);
         break;
       case 'pause':
         cmdPause(resolved.root, slot.slot);

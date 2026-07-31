@@ -12,19 +12,32 @@ The contract lives in the `goalmode` MCP server, not in your context. That is de
 > Tools: `goal_set`, `goal_get`, `goal_next`, `goal_record_evidence`, `goal_complete`, `goal_block`, `goal_pause`, `goal_resume`, `goal_clear`.
 > Kiro may display them namespaced under the MCP server (for example `mcp_goalmode_goal_next`). If none of them exist, stop and tell the user the `goalmode` MCP server is not connected — do not simulate the loop by hand.
 
-## Always pass workspaceRoot
+## Always pass workspaceRoot and sessionId
 
-Kiro starts MCP servers with no working directory, so the server inherits Kiro's own install directory and **cannot tell which project you are in**. Pass `workspaceRoot` — the absolute path of your workspace — on *every* goal tool call. Without it the server refuses to act rather than risk driving this project with another project's goal.
+MCP tool calls carry nothing but a name and arguments — no project, no session. Kiro also starts MCP servers with no working directory, so the server inherits Kiro's own install directory. It therefore cannot tell **which project** you are in, nor **which chat tab** you are. Both have to come from you, on *every* goal tool call:
 
-Three errors you may get back, and what each means:
+- **`workspaceRoot`** — the absolute path of your workspace. Without it the server refuses to act rather than risk driving this project with another project's goal.
+- **`sessionId`** — your chat session id. A hook prints it into your context as a line like:
 
-| Error | Meaning | What to do |
+  ```
+  GOAL_SLOT=sess_1234abcd-....
+  ```
+
+  Pass that value. It is what keeps two chat tabs in one workspace from overwriting each other's goal. Without it your call lands in the shared `workspace` slot, which is how four projects' goals once serially destroyed one another.
+
+If you cannot find a `GOAL_SLOT` line, say so once and carry on without `sessionId` — the shared slot still works. Do not invent a session id.
+
+`slot` is an optional override. Use it to name a goal (`slot: "frontend"`), or to deliberately pick up a goal that another tab started.
+
+### What the errors and warnings mean
+
+| Signal | Meaning | What to do |
 |---|---|---|
-| `workspace_unresolved` | You omitted `workspaceRoot` and the server's cwd is a Kiro install | Retry the same call with `workspaceRoot` |
-| `workspace_mismatch` | The stored goal belongs to a different project | Do **not** continue any loop. Tell the user the goal store needs re-pinning |
-| `workspace_unresolved` with "pinned to" | The server is pinned to one workspace but you named another | Re-check which workspace you are in; the pin lives in that project's `.kiro/settings/mcp.json` |
-
-If `goal_get` comes back with a `workspaceMismatch` field, treat the goal as none of your business: report it and stop.
+| `workspace_unresolved` | No `workspaceRoot`, and the server's cwd is a Kiro install | Retry with `workspaceRoot` |
+| `workspace_unresolved` saying "pinned to" | The server is pinned to one workspace but you named another | Re-check which workspace you are in |
+| `workspace_mismatch` | The stored goal belongs to another project, or carries no attribution at all | Do **not** continue any loop. Report it; the store needs re-pinning or the goal needs claiming |
+| `slotWarning` on a result | You fell back to the shared slot while session-scoped goals exist here | Re-send with `sessionId` before doing any work |
+| `workspaceMismatch` on `goal_get` | Same as above, surfaced on a read | Treat the goal as none of your business: report and stop |
 
 ## Dispatch on what follows /goal
 

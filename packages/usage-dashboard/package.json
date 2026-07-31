@@ -1,0 +1,20 @@
+{
+  "name": "kiro-usage-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone local dashboard for Kiro model speed, credit consumption and cost-efficiency, built from Kiro's own local session and log files.",
+  "bin": {
+    "kiro-usage": "./cli.mjs"
+  },
+  "scripts": {
+    "report": "node cli.mjs report",
+    "collect": "node cli.mjs collect --json",
+    "verify": "node cli.mjs verify",
+    "serve": "node server.mjs",
+    "test": "node test/run-tests.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

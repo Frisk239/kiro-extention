@@ -1,0 +1,18 @@
+{
+  "name": "kiro-task-queue",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Queue prompts for Kiro instead of interrupting the running task. Each queued task is submitted automatically when the previous turn ends.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node test/run-tests.mjs",
+    "check": "node test/check-syntax.mjs",
+    "install-pack": "node install.mjs",
+    "uninstall-pack": "node uninstall.mjs",
+    "where": "node cli/queue-cli.mjs where",
+    "status": "node cli/queue-cli.mjs status"
+  }
+}

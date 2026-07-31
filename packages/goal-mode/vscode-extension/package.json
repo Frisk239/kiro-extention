@@ -1,0 +1,60 @@
+{
+  "name": "kiro-goal-mode-status",
+  "displayName": "Goal Mode Status",
+  "description": "Shows the active goal-mode objective, iteration count and criterion coverage in the status bar.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.94.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "goalMode.showStatus",
+        "title": "Goal Mode: Show Status",
+        "category": "Goal Mode"
+      },
+      {
+        "command": "goalMode.openStateFile",
+        "title": "Goal Mode: Open State File",
+        "category": "Goal Mode"
+      },
+      {
+        "command": "goalMode.refresh",
+        "title": "Goal Mode: Refresh Status Bar",
+        "category": "Goal Mode"
+      }
+    ],
+    "configuration": {
+      "title": "Goal Mode",
+      "properties": {
+        "goalMode.statusBar.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the active goal in the status bar."
+        },
+        "goalMode.statusBar.pollSeconds": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 120,
+          "description": "How often to re-read the goal state file, in seconds. A file watcher handles most updates; this is the fallback."
+        },
+        "goalMode.stateFile": {
+          "type": "string",
+          "default": "",
+          "description": "Override the goal state file path. Leave empty to resolve it the same way the MCP server does."
+        }
+      }
+    }
+  }
+}

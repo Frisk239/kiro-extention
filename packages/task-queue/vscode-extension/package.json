@@ -1,0 +1,330 @@
+{
+  "name": "kiro-task-queue",
+  "displayName": "Kiro Task Queue",
+  "description": "Queue prompts instead of interrupting Kiro. Each queued task runs automatically once the current one finishes.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.94.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "kiroTaskQueue.add",
+        "title": "Add Task to Queue",
+        "category": "Kiro Queue",
+        "icon": "$(add)"
+      },
+      {
+        "command": "kiroTaskQueue.addNext",
+        "title": "Add Task to Front of Queue",
+        "category": "Kiro Queue"
+      },
+      {
+        "command": "kiroTaskQueue.addFromSelection",
+        "title": "Queue Editor Selection",
+        "category": "Kiro Queue"
+      },
+      {
+        "command": "kiroTaskQueue.addFromClipboard",
+        "title": "Queue Clipboard Contents",
+        "category": "Kiro Queue"
+      },
+      {
+        "command": "kiroTaskQueue.show",
+        "title": "Show Queue",
+        "category": "Kiro Queue",
+        "icon": "$(list-ordered)"
+      },
+      {
+        "command": "kiroTaskQueue.runNext",
+        "title": "Run Next Task Now",
+        "category": "Kiro Queue",
+        "icon": "$(rocket)"
+      },
+      {
+        "command": "kiroTaskQueue.pause",
+        "title": "Pause Queue",
+        "category": "Kiro Queue",
+        "icon": "$(debug-pause)"
+      },
+      {
+        "command": "kiroTaskQueue.resume",
+        "title": "Resume Queue",
+        "category": "Kiro Queue",
+        "icon": "$(play)"
+      },
+      {
+        "command": "kiroTaskQueue.toggle",
+        "title": "Pause or Resume Queue",
+        "category": "Kiro Queue"
+      },
+      {
+        "command": "kiroTaskQueue.clear",
+        "title": "Clear Pending Tasks",
+        "category": "Kiro Queue",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "kiroTaskQueue.refresh",
+        "title": "Refresh Queue View",
+        "category": "Kiro Queue",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "kiroTaskQueue.openStateFile",
+        "title": "Open Queue State File",
+        "category": "Kiro Queue"
+      },
+      {
+        "command": "kiroTaskQueue.markIdle",
+        "title": "Force Agent State to Idle",
+        "category": "Kiro Queue"
+      },
+      {
+        "command": "kiroTaskQueue.removeTask",
+        "title": "Remove Task",
+        "category": "Kiro Queue",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "kiroTaskQueue.moveUp",
+        "title": "Move Task Up",
+        "category": "Kiro Queue",
+        "icon": "$(chevron-up)"
+      },
+      {
+        "command": "kiroTaskQueue.moveDown",
+        "title": "Move Task Down",
+        "category": "Kiro Queue",
+        "icon": "$(chevron-down)"
+      },
+      {
+        "command": "kiroTaskQueue.editTask",
+        "title": "Edit Task",
+        "category": "Kiro Queue",
+        "icon": "$(edit)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "kiroTaskQueue.add",
+        "key": "ctrl+alt+q",
+        "mac": "cmd+alt+q"
+      },
+      {
+        "command": "kiroTaskQueue.show",
+        "key": "ctrl+alt+shift+q",
+        "mac": "cmd+alt+shift+q"
+      }
+    ],
+    "views": {
+      "kiro": [
+        {
+          "id": "kiroTaskQueue.views.queue",
+          "name": "Task Queue",
+          "when": "!(workbenchState == empty || workspaceFolderCount == 0)"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "kiroTaskQueue.views.queue",
+        "contents": "Queue prompts instead of interrupting the running task.\n\n[$(add) Add Task to Queue](command:kiroTaskQueue.add)"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "kiroTaskQueue.removeTask",
+          "when": "false"
+        },
+        {
+          "command": "kiroTaskQueue.moveUp",
+          "when": "false"
+        },
+        {
+          "command": "kiroTaskQueue.moveDown",
+          "when": "false"
+        },
+        {
+          "command": "kiroTaskQueue.editTask",
+          "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "kiroTaskQueue.add",
+          "when": "view == kiroTaskQueue.views.queue",
+          "group": "navigation@1"
+        },
+        {
+          "command": "kiroTaskQueue.runNext",
+          "when": "view == kiroTaskQueue.views.queue",
+          "group": "navigation@2"
+        },
+        {
+          "command": "kiroTaskQueue.pause",
+          "when": "view == kiroTaskQueue.views.queue && !kiroTaskQueue.paused",
+          "group": "navigation@3"
+        },
+        {
+          "command": "kiroTaskQueue.resume",
+          "when": "view == kiroTaskQueue.views.queue && kiroTaskQueue.paused",
+          "group": "navigation@3"
+        },
+        {
+          "command": "kiroTaskQueue.clear",
+          "when": "view == kiroTaskQueue.views.queue",
+          "group": "1_manage@1"
+        },
+        {
+          "command": "kiroTaskQueue.openStateFile",
+          "when": "view == kiroTaskQueue.views.queue",
+          "group": "1_manage@2"
+        },
+        {
+          "command": "kiroTaskQueue.markIdle",
+          "when": "view == kiroTaskQueue.views.queue",
+          "group": "1_manage@3"
+        },
+        {
+          "command": "kiroTaskQueue.refresh",
+          "when": "view == kiroTaskQueue.views.queue",
+          "group": "1_manage@4"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "kiroTaskQueue.moveUp",
+          "when": "view == kiroTaskQueue.views.queue && viewItem == queuePending",
+          "group": "inline@1"
+        },
+        {
+          "command": "kiroTaskQueue.moveDown",
+          "when": "view == kiroTaskQueue.views.queue && viewItem == queuePending",
+          "group": "inline@2"
+        },
+        {
+          "command": "kiroTaskQueue.removeTask",
+          "when": "view == kiroTaskQueue.views.queue && viewItem == queuePending",
+          "group": "inline@3"
+        },
+        {
+          "command": "kiroTaskQueue.editTask",
+          "when": "view == kiroTaskQueue.views.queue && viewItem == queuePending",
+          "group": "1_task@1"
+        },
+        {
+          "command": "kiroTaskQueue.removeTask",
+          "when": "view == kiroTaskQueue.views.queue && viewItem == queueActive",
+          "group": "1_task@1"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "kiroTaskQueue.addFromSelection",
+          "when": "editorHasSelection && resourceScheme == file",
+          "group": "0_kiro@9"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Kiro Task Queue",
+      "properties": {
+        "kiroTaskQueue.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Master switch. When off, tasks can still be queued but nothing is ever submitted automatically."
+        },
+        "kiroTaskQueue.autoStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "Submit the next queued task immediately when Kiro is idle. Turn this off to make every task wait for an explicit 'Run Next Task Now'."
+        },
+        "kiroTaskQueue.settleMs": {
+          "type": "number",
+          "default": 1200,
+          "minimum": 0,
+          "maximum": 60000,
+          "description": "How long to wait after a turn ends before submitting the next task, in milliseconds. Gives the chat UI time to settle."
+        },
+        "kiroTaskQueue.dispatchMode": {
+          "type": "string",
+          "enum": [
+            "chatInput",
+            "acp"
+          ],
+          "enumDescriptions": [
+            "Drive Kiro's own chat composer (kiroAgent.focusChatInput). The prompt shows up in the transcript exactly as if you typed it. Heavy markdown may be reformatted by the editor.",
+            "Send straight to the agent (kiroAgent.sessions.sendPrompt). Byte-exact text, but the prompt may not appear in the live transcript."
+          ],
+          "default": "chatInput",
+          "description": "How a queued prompt is handed to Kiro."
+        },
+        "kiroTaskQueue.multilineMode": {
+          "type": "string",
+          "enum": [
+            "nodes",
+            "br",
+            "raw"
+          ],
+          "enumDescriptions": [
+            "Insert structured editor nodes: paragraphs for blank lines, hard breaks for single newlines. Nothing is re-parsed as HTML.",
+            "HTML-escape the text and use <br> for newlines.",
+            "Pass the raw string through. The editor will parse it as HTML."
+          ],
+          "default": "nodes",
+          "description": "Only used by dispatchMode 'chatInput'. Controls how multi-line prompts reach the composer."
+        },
+        "kiroTaskQueue.dispatchOnStartup": {
+          "type": "boolean",
+          "default": false,
+          "description": "When Kiro starts with tasks already in the queue, submit the first one straight away. Off by default: a submit at startup is easy to miss, and the chat view may not be ready yet. Any normal turn's end picks the queue back up either way."
+        },
+        "kiroTaskQueue.staleDispatchSeconds": {
+          "type": "number",
+          "default": 120,
+          "minimum": 10,
+          "description": "If a task was handed off but never confirmed within this many seconds (window closed mid-flight), put it back in the queue."
+        },
+        "kiroTaskQueue.pollSeconds": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 120,
+          "description": "Fallback poll interval for the queue state file, in seconds. A file watcher handles most updates."
+        },
+        "kiroTaskQueue.notifyOnStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "Flash a status bar message when a queued task is submitted."
+        },
+        "kiroTaskQueue.statusBar.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the queue in the status bar."
+        },
+        "kiroTaskQueue.statusBar.alwaysShow": {
+          "type": "boolean",
+          "default": false,
+          "description": "Keep the status bar item visible even when the queue is empty."
+        },
+        "kiroTaskQueue.stateFile": {
+          "type": "string",
+          "default": "",
+          "description": "Override the queue state file path. Leave empty to resolve it the same way the hook CLI does. If you change this, set KIRO_QUEUE_STATE_FILE for the hooks too."
+        }
+      }
+    }
+  }
+}

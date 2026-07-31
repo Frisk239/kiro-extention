@@ -1,0 +1,23 @@
+{
+  "name": "kiro-extension",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Add-ons for the Kiro IDE: goal mode, task queue, side session and a usage dashboard.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Frisk239/kiro-extention.git"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "node scripts/run-all-tests.mjs",
+    "test:goal-mode": "npm --prefix packages/goal-mode test",
+    "test:task-queue": "npm --prefix packages/task-queue test",
+    "test:usage-dashboard": "npm --prefix packages/usage-dashboard test"
+  }
+}

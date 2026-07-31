@@ -1,0 +1,10 @@
+# Normalise line endings in the repository, check out native on each platform.
+# Without this, working on Windows rewrites every file the first time Git touches
+# it and the diffs become unreadable.
+* text=auto eol=lf
+
+# Never touch these.
+*.vsix binary
+*.png binary
+*.jpg binary
+*.gz binary

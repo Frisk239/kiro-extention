@@ -1,0 +1,20 @@
+{
+  "name": "kiro-goal-mode",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Codex-style /goal mode for Kiro: a persistent, evidence-checked objective with a budget and an audit trail.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node mcp/test/run-tests.mjs && node mcp/test/hook-decision-tests.mjs",
+    "test:unit": "node mcp/test/run-tests.mjs",
+    "test:hooks": "node mcp/test/hook-decision-tests.mjs",
+    "selftest": "node mcp/goal-server.mjs --selftest",
+    "where": "node mcp/goal-server.mjs --where",
+    "install:pack": "node install.mjs",
+    "uninstall:pack": "node uninstall.mjs"
+  }
+}

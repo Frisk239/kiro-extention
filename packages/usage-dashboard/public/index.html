@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kiro 模型速度与用量看板</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1>Kiro 模型速度与用量看板</h1>
+    <p class="sub" id="sub">加载中…</p>
+  </div>
+  <div class="controls">
+    <label class="ctl">
+      <span>月额度(积分)</span>
+      <input id="allowance" type="number" min="0" step="1" placeholder="例如 1000" aria-label="月度积分额度">
+    </label>
+    <button id="refresh" type="button">刷新</button>
+  </div>
+</header>
+
+<nav class="legend" aria-label="指标口径图例">
+  <span class="lg"><b class="badge measured">实测</b>直接来自 Kiro 自己写的文件</span>
+  <span class="lg"><b class="badge derived">推算</b>只对实测值做算术</span>
+  <span class="lg"><b class="badge estimated">估算</b>依赖字符→token 换算</span>
+  <span class="lg"><b class="badge attributed">归因</b>值是实测的,但挂到哪个模型/等级是推断的</span>
+  <a href="#methodology" class="lg link">口径说明 ↓</a>
+</nav>
+
+<main>
+  <section id="kpis" class="kpis" aria-label="总览"></section>
+
+  <section class="card">
+    <h2>该用哪个模型 <span class="badge derived">推算</span></h2>
+    <p class="hint">按你自己的真实数据排名。<b>速度样本</b>取决于 Kiro 日志是否还留着那一轮的计时;样本少的行不要当结论。</p>
+    <div id="decision" class="decision"></div>
+  </section>
+
+  <div class="grid2">
+    <section class="card">
+      <h2>输出速度对比 <span class="badge measured">实测</span></h2>
+      <p class="hint">字符 ÷ 纯生成窗口。生成窗口 = 首个流事件 → 执行让出,不含工具执行时间。</p>
+      <div id="chartSpeed"></div>
+    </section>
+    <section class="card">
+      <h2>首字延迟 TTFT <span class="badge measured">实测</span></h2>
+      <p class="hint">请求发出 → 首个流事件。思考等级越高越长。越短越"跟手"。</p>
+      <div id="chartTtft"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>模型 × 思考等级 <span class="badge attributed">归因</span></h2>
+    <p class="hint">
+      这是"不同思考等级消耗多快"的主视图。注意:Kiro <b>不按轮次记录思考等级</b>,只记会话当前值,
+      所以中途改过等级的会话,它所有轮次都会被归到最后一次设置。
+    </p>
+    <div id="matrix" class="tablewrap"></div>
+  </section>
+
+  <div class="grid2">
+    <section class="card">
+      <h2>积分消耗按天 <span class="badge measured">实测</span></h2>
+      <div id="chartDays"></div>
+    </section>
+    <section class="card">
+      <h2>时间去哪了 <span class="badge measured">实测</span></h2>
+      <p class="hint">一轮的墙钟时间拆成:思考流 / 正文流 / 工具执行与等待。</p>
+      <div id="chartTime"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>会话明细 <span class="badge measured">实测</span></h2>
+    <div id="sessions" class="tablewrap"></div>
+  </section>
+
+  <section class="card">
+    <h2>哪些工具出现在贵的轮次里 <span class="badge derived">推算</span></h2>
+    <p class="hint">相关不是因果:一轮的积分被平均分给该轮出现过的工具种类,只用来找方向。</p>
+    <div id="tools" class="tablewrap"></div>
+  </section>
+
+  <section class="card" id="methodology">
+    <h2>指标口径说明</h2>
+    <p class="hint">
+      每个指标的真实来源。<b>Kiro 不把 token 数写到本地</b>——它内部算了
+      (<code>inputTokens/outputTokens</code>)但只发往遥测端点,所以本看板所有 token 数都是按字符换算的估算值。
+      积分和耗时则是 Kiro 自己写进 <code>messages.jsonl</code> 的计费值,精确。
+    </p>
+    <div id="metrics" class="tablewrap"></div>
+  </section>
+</main>
+
+<footer>
+  <span id="footmeta"></span>
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

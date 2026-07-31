@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.vsix
+
+# Local probe / scratch files kept out of history on purpose
+tmp-probe.*
+probe*.txt
+packages/side-session/tmp/
+
+# Captured Kiro data. These contain real session ids, execution ids and model
+# call records from the machine that produced them, so they must never be
+# published. Keep the directory, drop the contents.
+packages/usage-dashboard/data/*
+!packages/usage-dashboard/data/.gitkeep
+
+# Logs and OS noise
+*.log
+.DS_Store
+Thumbs.db

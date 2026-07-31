@@ -28,8 +28,20 @@ const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z
 const cli = path.join(HERE, '..', 'goal-cli.mjs');
 const server = path.join(HERE, '..', 'goal-server.mjs');
 
+// Ask the library where the state lives rather than scanning: state is now one
+// file per slot inside a per-workspace directory, and guessing the layout in a
+// test is how a test starts passing for the wrong reason.
+const { resolveStatePath, WORKSPACE_SLOT } = await import('../lib/store.mjs');
+
 function statePath() {
-  return path.join(storeDir, fs.readdirSync(storeDir).find((f) => f.endsWith('.json')));
+  const saved = process.env.KIRO_GOAL_STORE_DIR;
+  process.env.KIRO_GOAL_STORE_DIR = storeDir;
+  try {
+    return resolveStatePath(ws, WORKSPACE_SLOT);
+  } finally {
+    if (saved === undefined) delete process.env.KIRO_GOAL_STORE_DIR;
+    else process.env.KIRO_GOAL_STORE_DIR = saved;
+  }
 }
 function patch(fn) {
   const p = statePath();

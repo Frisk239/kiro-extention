@@ -26,7 +26,16 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { GoalStore, resolveWorkspace, looksLikeKiroInstallDir, WRITER_VERSION } from './lib/store.mjs';
+import {
+  GoalStore,
+  resolveWorkspace,
+  looksLikeKiroInstallDir,
+  resolveSlot,
+  workspaceStateDir,
+  storeRoot,
+  WRITER_VERSION,
+  WORKSPACE_SLOT,
+} from './lib/store.mjs';
 import {
   STATUS,
   MAX_AUTO_CONTINUATIONS,
@@ -72,14 +81,28 @@ function resolve() {
   return { root: null, source: resolved.source, reason: resolved.reason, payload };
 }
 
-function storeFor(root) {
-  return new GoalStore({ workspaceRoot: root });
+/**
+ * Which slot does this invocation act on?
+ *
+ * Hooks get `session_id` on stdin, which is exactly the isolation key the MCP
+ * server cannot see. So the hooks operate on the calling session's slot by
+ * default, and `--slot` overrides for manual use.
+ */
+function slotFor(resolved) {
+  return resolveSlot({
+    slot: valueOf('--slot'),
+    sessionId: valueOf('--session') ?? resolved.payload?.session_id ?? null,
+  });
+}
+
+function storeFor(root, slot = WORKSPACE_SLOT) {
+  return new GoalStore({ workspaceRoot: root, slot });
 }
 
 // ---------------------------------------------------------------------------
 
-function cmdStatus(root, brief) {
-  const state = storeFor(root).read();
+function cmdStatus(root, slot, brief) {
+  const state = storeFor(root, slot).read();
   const goal = state.active;
   if (!goal) return; // stay silent: no goal means nothing to inject into context
 
@@ -130,8 +153,8 @@ function interruptPolicy() {
  * One hook instead of two, so there is no ordering question between a
  * bookkeeping hook and a decision hook.
  */
-function cmdTurnEnd(root) {
-  const store = storeFor(root);
+function cmdTurnEnd(root, slot) {
+  const store = storeFor(root, slot);
   const policy = interruptPolicy();
 
   const outcome = store.update((state) => {
@@ -193,8 +216,8 @@ function cmdTurnEnd(root) {
  * (verified in Kiro's hook implementation), which is what makes 2 possible.
  * Printed once per interruption, so ordinary messages stay clean.
  */
-function cmdUserTookOver(root) {
-  const store = storeFor(root);
+function cmdUserTookOver(root, slot) {
+  const store = storeFor(root, slot);
   const note = store.update((state) => {
     const goal = state.active;
     if (!goal) return null;
@@ -225,8 +248,8 @@ function cmdUserTookOver(root) {
   if (note) process.stdout.write(`${note}\n`);
 }
 
-function cmdPause(root) {
-  const store = storeFor(root);
+function cmdPause(root, slot) {
+  const store = storeFor(root, slot);
   const paused = store.update((state) => {
     const goal = state.active;
     if (!goal || goal.status !== STATUS.ACTIVE) return false;
@@ -237,9 +260,9 @@ function cmdPause(root) {
   process.stdout.write(paused ? 'Goal paused.\n' : 'No active goal to pause.\n');
 }
 
-function cmdResume(root) {
+function cmdResume(root, slot) {
   const extra = Number.parseInt((argv.find((a) => /^\+\d+$/.test(a)) ?? '').slice(1), 10);
-  const store = storeFor(root);
+  const store = storeFor(root, slot);
   const result = store.update((state) => {
     const goal = state.active;
     if (!goal) return 'none';
@@ -264,54 +287,106 @@ function cmdResume(root) {
  * project orphans its goal, and this is how you find it again (then move it with
  * `goal-server.mjs --adopt <new path>`).
  */
-function cmdList() {
-  const dir = process.env.KIRO_GOAL_STORE_DIR?.trim()
-    ? path.resolve(process.env.KIRO_GOAL_STORE_DIR.trim())
-    : path.join(process.env.USERPROFILE || process.env.HOME || '.', '.kiro', 'goals');
-
-  let files;
+/**
+ * Every state file in the store, flat files and per-workspace slot directories
+ * alike. Shared by `list`, `doctor` and `prune` so they can never disagree
+ * about what exists.
+ */
+function scanStore() {
+  const dir = storeRoot();
+  const entries = [];
+  let top;
   try {
-    files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
+    top = fs.readdirSync(dir, { withFileTypes: true });
   } catch {
-    process.stdout.write(`No goal store yet at ${dir}\n`);
-    return;
+    return { dir, entries, missing: true };
   }
-  if (files.length === 0) {
+  for (const e of top) {
+    if (e.isFile() && e.name.endsWith('.json')) {
+      // Pre-slot layout: one flat file per workspace.
+      entries.push({ file: path.join(dir, e.name), label: e.name, slot: WORKSPACE_SLOT, legacyFlat: true });
+    } else if (e.isDirectory()) {
+      let inner = [];
+      try {
+        inner = fs.readdirSync(path.join(dir, e.name)).filter((f) => f.endsWith('.json'));
+      } catch {
+        continue;
+      }
+      for (const f of inner) {
+        entries.push({
+          file: path.join(dir, e.name, f),
+          label: `${e.name}/${f}`,
+          slot: f.slice(0, -'.json'.length),
+          legacyFlat: false,
+        });
+      }
+    }
+  }
+  return { dir, entries, missing: false };
+}
+
+function loadState(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function cmdList() {
+  const { dir, entries, missing } = scanStore();
+  if (missing || entries.length === 0) {
     process.stdout.write(`No goals stored in ${dir}\n`);
     return;
   }
 
   const rows = [];
-  for (const file of files) {
-    const full = path.join(dir, file);
-    let state;
-    try {
-      state = JSON.parse(fs.readFileSync(full, 'utf8'));
-    } catch {
-      rows.push({ workspace: '(unreadable)', status: 'corrupt', progress: '', objective: file, exists: '?' });
+  for (const entry of entries) {
+    const state = loadState(entry.file);
+    if (!state) {
+      rows.push({ workspace: '(unreadable)', slot: entry.slot, status: 'corrupt', progress: '', objective: entry.label, tail: '' });
       continue;
     }
     const goal = state.active;
     const root = goal?.workspaceRoot ?? state.workspaceRoot ?? '(unknown)';
+    const tailBits = [];
+    if (entry.legacyFlat) tailBits.push('pre-slot file');
+    if (root !== '(unknown)' && !fs.existsSync(root)) tailBits.push('folder is GONE (renamed or moved?)');
+
     if (!goal) {
-      rows.push({ workspace: root, status: 'none', progress: '', objective: `(${state.history?.length ?? 0} archived)`, exists: '' });
+      rows.push({
+        workspace: root,
+        slot: entry.slot,
+        status: 'none',
+        progress: '',
+        objective: `(${state.history?.length ?? 0} archived)`,
+        tail: tailBits.join('; '),
+      });
       continue;
     }
     const cov = coverage(goal);
     rows.push({
       workspace: root,
+      slot: entry.slot,
       status: goal.status,
       progress: `${cov.filter((c) => c.satisfied).length}/${cov.length} crit, iter ${goal.iterations}/${goal.maxIterations}`,
-      objective: goal.objective.replace(/\s+/g, ' ').slice(0, 60),
-      exists: root !== '(unknown)' && !fs.existsSync(root) ? '  <-- folder is GONE (renamed or moved?)' : '',
+      objective: goal.objective.replace(/\s+/g, ' ').slice(0, 52),
+      tail: tailBits.join('; '),
     });
   }
 
-  const w = Math.min(46, Math.max(...rows.map((r) => r.workspace.length)));
+  rows.sort((a, b) => a.workspace.localeCompare(b.workspace) || a.slot.localeCompare(b.slot));
+  const wsWidth = Math.min(40, Math.max(9, ...rows.map((r) => r.workspace.length)));
+  const slotWidth = Math.min(22, Math.max(4, ...rows.map((r) => r.slot.length)));
+
+  process.stdout.write(`${'WORKSPACE'.padEnd(wsWidth)}  ${'SLOT'.padEnd(slotWidth)}  ${'STATUS'.padEnd(14)} PROGRESS\n`);
   for (const r of rows) {
-    process.stdout.write(`${r.workspace.padEnd(w)}  ${r.status.padEnd(14)} ${r.progress.padEnd(24)} ${r.objective}${r.exists}\n`);
+    process.stdout.write(
+      `${r.workspace.padEnd(wsWidth)}  ${r.slot.padEnd(slotWidth)}  ${r.status.padEnd(14)} ${r.progress.padEnd(24)} ${r.objective}` +
+        `${r.tail ? `  <-- ${r.tail}` : ''}\n`,
+    );
   }
-  process.stdout.write(`\n${rows.length} file(s) in ${dir}\n`);
+  process.stdout.write(`\n${rows.length} goal file(s) in ${dir}\n`);
 }
 
 /**
@@ -355,16 +430,13 @@ function cmdDoctor(resolved) {
     }
   }
 
-  const dir = process.env.KIRO_GOAL_STORE_DIR?.trim()
-    ? path.resolve(process.env.KIRO_GOAL_STORE_DIR.trim())
-    : path.join(process.env.USERPROFILE || process.env.HOME || '.', '.kiro', 'goals');
-  notes.push(`store:     ${dir}`);
-
-  let files = [];
-  try {
-    files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
-  } catch {
-    notes.push('store:     (does not exist yet)');
+  const { dir, entries, missing } = scanStore();
+  notes.push(`store:     ${dir}${missing ? '  (does not exist yet)' : ''}`);
+  if (resolved.root) {
+    const slots = entries
+      .filter((e) => path.dirname(e.file) === workspaceStateDir(resolved.root))
+      .map((e) => e.slot);
+    notes.push(`slots:     ${slots.length ? slots.join(', ') : '(none yet)'}`);
   }
 
   // An old writerVersion on its own only means the *data* predates the fix.
@@ -376,24 +448,36 @@ function cmdDoctor(resolved) {
   let unattributed = 0;
   const crowded = [];
 
-  for (const file of files) {
-    const full = path.join(dir, file);
-    let state;
-    try {
-      state = JSON.parse(fs.readFileSync(full, 'utf8'));
-    } catch {
-      problems.push(`${file} is not readable JSON. It will be quarantined on next use.`);
+  const inertFlatFiles = [];
+
+  for (const entry of entries) {
+    const state = loadState(entry.file);
+    if (!state) {
+      problems.push(`${entry.label} is not readable JSON. It will be quarantined on next use.`);
       continue;
     }
     if ((state.writerVersion ?? 1) < WRITER_VERSION) {
       legacyData = true;
       let ageMs = Infinity;
       try {
-        ageMs = Date.now() - fs.statSync(full).mtimeMs;
+        ageMs = Date.now() - fs.statSync(entry.file).mtimeMs;
       } catch {
         /* ignore */
       }
-      if (ageMs < LIVE_WINDOW_MS) liveStaleWriter = { file, minutes: Math.round(ageMs / 60000) };
+      if (ageMs < LIVE_WINDOW_MS) liveStaleWriter = { file: entry.label, minutes: Math.round(ageMs / 60000) };
+    }
+
+    // A pre-slot flat file whose content already lives in a workspace slot is
+    // harmless but confusing, and `prune` can remove it.
+    if (entry.legacyFlat) {
+      const root = state.active?.workspaceRoot ?? state.workspaceRoot;
+      if (root) {
+        try {
+          if (fs.existsSync(path.join(workspaceStateDir(root), `${WORKSPACE_SLOT}.json`))) inertFlatFiles.push(entry.label);
+        } catch {
+          /* ignore */
+        }
+      }
     }
 
     const goals = [state.active, ...(state.history ?? [])].filter(Boolean);
@@ -403,7 +487,11 @@ function cmdDoctor(resolved) {
     // Several distinct objectives in one file usually means separate sessions or
     // projects overwrote each other rather than one goal progressing.
     const replaced = (state.history ?? []).filter((h) => h.archivedReason === 'replaced');
-    if (replaced.length >= 2) crowded.push({ file, replaced: replaced.length, active: state.active?.objective });
+    if (replaced.length >= 2) crowded.push({ file: entry.label, replaced: replaced.length, active: state.active?.objective });
+  }
+
+  if (inertFlatFiles.length > 0) {
+    notes.push(`inert:     ${inertFlatFiles.length} pre-slot file(s) already copied into a slot -- \`prune\` can remove them`);
   }
 
   if (liveStaleWriter) {
@@ -427,9 +515,10 @@ function cmdDoctor(resolved) {
   }
   for (const c of crowded) {
     problems.push(
-      `${c.file} holds ${c.replaced} goals archived as "replaced". Separate sessions or projects have been\n` +
-        '      overwriting one another in a single slot. One goal per workspace is the current model --\n' +
-        '      run one goal at a time per workspace, or ask for per-session slots.',
+      `${c.file} holds ${c.replaced} goals archived as "replaced" -- separate sessions or projects\n` +
+        '      overwrote one another in a single slot. Slots fix this going forward: each chat session gets\n' +
+        '      its own goal as long as calls carry sessionId, which the SessionStart hook supplies.\n' +
+        '      The archived goals are still in that file if you want any of them back.',
     );
   }
 
@@ -449,7 +538,8 @@ function cmdWhere(resolved) {
       `cwd:       ${cwd}`,
       `install dir? ${looksLikeKiroInstallDir(cwd) ? 'yes' : 'no'}`,
       `workspace: ${resolved.root ?? '(unresolved)'} (from ${resolved.source})`,
-      `state:     ${resolved.root ? storeFor(resolved.root).statePath : '(none)'}`,
+      `slot:      ${slotFor(resolved).slot} (from ${slotFor(resolved).source})`,
+      `state:     ${resolved.root ? storeFor(resolved.root, slotFor(resolved).slot).statePath : '(none)'}`,
       `stdin:     ${resolved.payload ? 'hook JSON received' : 'none'}`,
       '',
     ].join('\n'),
@@ -459,6 +549,7 @@ function cmdWhere(resolved) {
 // ---------------------------------------------------------------------------
 
 const resolved = resolve();
+const slot = slotFor(resolved);
 
 if (command === 'where') {
   cmdWhere(resolved);
@@ -472,20 +563,20 @@ if (command === 'where') {
   try {
     switch (command) {
       case 'status':
-        cmdStatus(resolved.root, has('--brief'));
+        cmdStatus(resolved.root, slot.slot, has('--brief'));
         break;
       case 'turn-end':
       case 'continue-if-needed': // alias: an older installed hook may call this
-        cmdTurnEnd(resolved.root);
+        cmdTurnEnd(resolved.root, slot.slot);
         break;
       case 'user-took-over':
-        cmdUserTookOver(resolved.root);
+        cmdUserTookOver(resolved.root, slot.slot);
         break;
       case 'pause':
-        cmdPause(resolved.root);
+        cmdPause(resolved.root, slot.slot);
         break;
       case 'resume':
-        cmdResume(resolved.root);
+        cmdResume(resolved.root, slot.slot);
         break;
       default:
         process.stderr.write(`[goal-cli] unknown command: ${command}\n`);

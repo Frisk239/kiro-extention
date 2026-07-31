@@ -19,6 +19,7 @@ import {
   buildContract,
   criterionFingerprint,
   normaliseBudgets,
+
   accountTime,
   advance,
   coverage,
@@ -27,6 +28,7 @@ import {
   statusCard,
   VERDICT,
 } from './goal.mjs';
+import { resolveSlot, sanitiseSlot, WORKSPACE_SLOT } from './store.mjs';
 
 const CRITERION_SCHEMA = {
   type: 'object',
@@ -74,6 +76,18 @@ const WORKSPACE_ARG = {
     'Absolute path of the workspace this goal belongs to. Always pass it: Kiro starts MCP servers without a working directory, so the server cannot infer which project you are in.',
 };
 
+const SESSION_ARG = {
+  type: 'string',
+  description:
+    'Your chat session id, e.g. sess_1234abcd-.... A SessionStart/UserPromptSubmit hook prints it into your context as GOAL_SLOT. Always pass it: it is what keeps two chat tabs in one workspace from fighting over a single goal. MCP tool calls carry no session identity, so the server cannot work it out alone.',
+};
+
+const SLOT_ARG = {
+  type: 'string',
+  description:
+    'Optional named compartment, e.g. "frontend". Overrides sessionId. Use it for a goal you want to name, or to deliberately pick up a goal started in another tab.',
+};
+
 /**
  * Bind this call to a workspace, or refuse.
  *
@@ -91,7 +105,31 @@ function bind(ctx, args) {
       }),
     };
   }
-  return { store: ctx.storeFor(resolved.root), workspace: resolved };
+  const slot = resolveSlot({ slot: args?.slot, sessionId: args?.sessionId });
+  return { store: ctx.storeFor(resolved.root, slot.slot), workspace: resolved, slot };
+}
+
+/**
+ * Warn when a call lands in the shared slot while this workspace clearly runs
+ * per-session goals. Silence here is how two tabs end up overwriting each other.
+ */
+function slotWarning(ctx, workspace, slot) {
+  if (slot.source !== 'fallback') return null;
+  const siblings = ctx.listSlots?.(workspace.root) ?? [];
+  const sessionSlots = siblings.filter((s) => s !== WORKSPACE_SLOT);
+  if (sessionSlots.length === 0) return null;
+  return (
+    `You did not pass sessionId, so this call used the shared "${WORKSPACE_SLOT}" slot -- but this workspace already has ` +
+    `${sessionSlots.length} session-scoped goal(s). Two chat tabs sharing one slot overwrite each other. ` +
+    'Re-send with sessionId (the GOAL_SLOT value from your context), or pass an explicit slot.'
+  );
+}
+
+function withSlotWarning(result, ctx, workspace, slot) {
+  const warning = slotWarning(ctx, workspace, slot);
+  return warning
+    ? { ...result, slot: { name: slot.slot, resolvedFrom: slot.source }, slotWarning: warning }
+    : { ...result, slot: { name: slot.slot, resolvedFrom: slot.source } };
 }
 
 /**
@@ -177,6 +215,8 @@ export const TOOLS = [
         maxIterations: { type: 'integer', description: `Iteration cap. Default ${DEFAULT_MAX_ITERATIONS}.`, minimum: 1, maximum: 100 },
         timeBudgetMinutes: { type: 'integer', description: 'Optional wall-clock budget in minutes, counted only while active.', minimum: 1 },
         workspaceRoot: WORKSPACE_ARG,
+        sessionId: SESSION_ARG,
+        slot: SLOT_ARG,
       },
       required: ['objective'],
       additionalProperties: false,
@@ -268,6 +308,8 @@ export const TOOLS = [
         timeBudgetMinutes: { type: 'integer', minimum: 1 },
         goalId: { type: 'string' },
         workspaceRoot: WORKSPACE_ARG,
+        sessionId: SESSION_ARG,
+        slot: SLOT_ARG,
       },
       required: ['reason'],
       additionalProperties: false,
@@ -377,21 +419,26 @@ export const TOOLS = [
   {
     name: 'goal_get',
     description: 'Read the current goal, its contract, criterion coverage, evidence ledger and budget usage. Returns null when no goal is set.',
-    inputSchema: { type: 'object', properties: { workspaceRoot: WORKSPACE_ARG }, additionalProperties: false },
+    inputSchema: { type: 'object', properties: { workspaceRoot: WORKSPACE_ARG, sessionId: SESSION_ARG, slot: SLOT_ARG }, additionalProperties: false },
     handler(args, ctx) {
-      const { store, workspace, error } = bind(ctx, args);
+      const { store, workspace, slot, error } = bind(ctx, args);
       if (error) return error;
       const state = store.read();
-      return withWarning(
-        {
-          ok: true,
-          workspace: { root: workspace.root, resolvedFrom: workspace.source },
-          goal: publicGoal(state.active),
-          statusCard: statusCard(state.active),
-          recentHistory: state.history.slice(-3).map((g) => ({ objective: g.objective, status: g.status, iterations: g.iterations })),
-        },
-        state.active,
+      return withSlotWarning(
+        withWarning(
+          {
+            ok: true,
+            workspace: { root: workspace.root, resolvedFrom: workspace.source },
+            goal: publicGoal(state.active),
+            statusCard: statusCard(state.active),
+            recentHistory: state.history.slice(-3).map((g) => ({ objective: g.objective, status: g.status, iterations: g.iterations })),
+          },
+          state.active,
+          workspace,
+        ),
+        ctx,
         workspace,
+        slot,
       );
     },
   },
@@ -407,6 +454,8 @@ export const TOOLS = [
         goalId: { type: 'string', description: 'Optional. Guards against acting on a goal that was replaced mid-run.' },
         note: { type: 'string', description: 'One line on what you just did. Recorded in the iteration log.' },
         workspaceRoot: WORKSPACE_ARG,
+        sessionId: SESSION_ARG,
+        slot: SLOT_ARG,
       },
       additionalProperties: false,
     },
@@ -472,6 +521,8 @@ export const TOOLS = [
         uncertainty: { type: 'string', description: 'What remains unproven about this criterion.' },
         goalId: { type: 'string' },
         workspaceRoot: WORKSPACE_ARG,
+        sessionId: SESSION_ARG,
+        slot: SLOT_ARG,
       },
       required: ['criterionId', 'status', 'surface'],
       additionalProperties: false,
@@ -528,6 +579,8 @@ export const TOOLS = [
         report: { type: 'string', description: 'Short factual summary: what changed, what proved it, what is still uncertain.' },
         goalId: { type: 'string' },
         workspaceRoot: WORKSPACE_ARG,
+        sessionId: SESSION_ARG,
+        slot: SLOT_ARG,
       },
       required: ['report'],
       additionalProperties: false,
@@ -572,6 +625,8 @@ export const TOOLS = [
         neededInput: { type: 'string', description: 'The decision, access or data that would unblock this.' },
         goalId: { type: 'string' },
         workspaceRoot: WORKSPACE_ARG,
+        sessionId: SESSION_ARG,
+        slot: SLOT_ARG,
       },
       required: ['attemptedPaths', 'blocker', 'neededInput'],
       additionalProperties: false,
@@ -602,7 +657,7 @@ export const TOOLS = [
   {
     name: 'goal_pause',
     description: 'USER-CONTROLLED. Pause the active goal. Only call this when the user explicitly asks (/goal pause). Paused goals stop burning the time budget.',
-    inputSchema: { type: 'object', properties: { goalId: { type: 'string' }, workspaceRoot: WORKSPACE_ARG }, additionalProperties: false },
+    inputSchema: { type: 'object', properties: { goalId: { type: 'string' }, workspaceRoot: WORKSPACE_ARG, sessionId: SESSION_ARG, slot: SLOT_ARG }, additionalProperties: false },
     handler(args, ctx) {
       const { store, workspace, error: bindError } = bind(ctx, args);
       if (bindError) return bindError;
@@ -630,6 +685,8 @@ export const TOOLS = [
         extraMinutes: { type: 'integer', minimum: 1, description: 'Raise the time budget by this many minutes.' },
         goalId: { type: 'string' },
         workspaceRoot: WORKSPACE_ARG,
+        sessionId: SESSION_ARG,
+        slot: SLOT_ARG,
       },
       additionalProperties: false,
     },
@@ -674,7 +731,7 @@ export const TOOLS = [
     name: 'goal_clear',
     description:
       'USER-CONTROLLED. Remove the active goal. Only call when the user asks (/goal clear). Files already changed on disk are left alone -- clearing the goal is not a revert.',
-    inputSchema: { type: 'object', properties: { goalId: { type: 'string' }, workspaceRoot: WORKSPACE_ARG }, additionalProperties: false },
+    inputSchema: { type: 'object', properties: { goalId: { type: 'string' }, workspaceRoot: WORKSPACE_ARG, sessionId: SESSION_ARG, slot: SLOT_ARG }, additionalProperties: false },
     handler(args, ctx) {
       const { store, workspace, error: bindError } = bind(ctx, args);
       if (bindError) return bindError;

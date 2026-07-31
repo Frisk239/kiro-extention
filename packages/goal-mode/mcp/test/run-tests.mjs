@@ -16,17 +16,37 @@ process.env.KIRO_GOAL_STORE_DIR = path.join(tmpRoot, 'store');
 process.env.KIRO_GOAL_WORKSPACE = path.join(tmpRoot, 'workspace');
 fs.mkdirSync(process.env.KIRO_GOAL_WORKSPACE, { recursive: true });
 
-const { GoalStore, resolveWorkspace, looksLikeKiroInstallDir } = await import('../lib/store.mjs');
+const {
+  GoalStore,
+  resolveWorkspace,
+  looksLikeKiroInstallDir,
+  resolveSlot,
+  sanitiseSlot,
+  workspaceStateDir,
+  flatStatePath,
+  WORKSPACE_SLOT,
+} = await import('../lib/store.mjs');
 const { TOOLS_BY_NAME } = await import('../lib/tools.mjs');
 const { STATUS, VERDICT, DEFAULT_MAX_ITERATIONS, advance, accountTime, markTurnEnd } = await import('../lib/goal.mjs');
 
 const WS = process.env.KIRO_GOAL_WORKSPACE;
 let store = new GoalStore({ workspaceRoot: WS });
 
-/** Mirrors the ctx the server builds: resolve per call, one store per workspace. */
+/** Mirrors the ctx the server builds: resolve per call, one store per (workspace, slot). */
 const ctx = () => ({
   resolveWorkspace,
-  storeFor: (root) => (root === store.workspaceRoot ? store : new GoalStore({ workspaceRoot: root })),
+  storeFor: (root, slot = WORKSPACE_SLOT) =>
+    root === store.workspaceRoot && slot === WORKSPACE_SLOT ? store : new GoalStore({ workspaceRoot: root, slot }),
+  listSlots: (root) => {
+    try {
+      return fs
+        .readdirSync(workspaceStateDir(root))
+        .filter((f) => f.endsWith('.json'))
+        .map((f) => f.slice(0, -5));
+    } catch {
+      return [];
+    }
+  },
 });
 
 function call(name, args = {}) {
@@ -36,8 +56,15 @@ function call(name, args = {}) {
 }
 
 function reset() {
+  // Clear every slot, not just the workspace one: a leftover session slot from
+  // an earlier test would change what the collision warning sees.
   try {
-    fs.rmSync(store.statePath, { force: true });
+    fs.rmSync(workspaceStateDir(WS), { recursive: true, force: true });
+  } catch {
+    /* ignore */
+  }
+  try {
+    fs.rmSync(flatStatePath(WS), { force: true });
   } catch {
     /* ignore */
   }
@@ -716,6 +743,132 @@ function twoWorkspaceBody() {
   assert.equal(call('goal_get', { workspaceRoot: a }).goal.evidence.length, 1);
   assert.equal(call('goal_get', { workspaceRoot: b }).goal.evidence.length, 0, 'B must be untouched');
 }
+
+// --- slots: one goal per chat session -------------------------------------
+// The bug these close: every chat tab in a workspace shared one goal slot, so
+// four projects' goals serially overwrote each other in a single file.
+
+test('slot resolution prefers an explicit slot, then the session, then the shared slot', () => {
+  assert.deepEqual(resolveSlot({ slot: 'Frontend', sessionId: 'sess_abc' }), { slot: 'frontend', source: 'explicit' });
+  assert.deepEqual(resolveSlot({ sessionId: 'sess_ABC-123' }), { slot: 'sess_abc-123', source: 'session' });
+  assert.deepEqual(resolveSlot({}), { slot: WORKSPACE_SLOT, source: 'fallback' });
+  assert.deepEqual(resolveSlot(), { slot: WORKSPACE_SLOT, source: 'fallback' });
+});
+
+test('slot names are reduced to safe filenames', () => {
+  assert.equal(sanitiseSlot('  My Goal!  '), 'my-goal');
+  assert.equal(sanitiseSlot('../../etc/passwd'), 'etc-passwd', 'separators replaced, leading dots dropped');
+  assert.equal(sanitiseSlot('..'), WORKSPACE_SLOT, 'a dots-only slot cannot escape anywhere');
+  assert.equal(sanitiseSlot('.hidden'), 'hidden', 'no hidden files');
+  assert.equal(sanitiseSlot('///'), WORKSPACE_SLOT, 'nothing usable falls back to the shared slot');
+  assert.equal(sanitiseSlot(''), WORKSPACE_SLOT);
+  assert.equal(sanitiseSlot('x'.repeat(200)).length, 64, 'capped');
+});
+
+test('two sessions in one workspace keep independent goals', () => {
+  reset();
+  const a = 'sess_11111111-1111-4111-8111-111111111111';
+  const b = 'sess_22222222-2222-4222-8222-222222222222';
+
+  call('goal_set', { sessionId: a, objective: 'Tab A goal', acceptanceCriteria: [{ text: 'x' }] });
+  call('goal_set', { sessionId: b, objective: 'Tab B goal', acceptanceCriteria: [{ text: 'y' }] });
+
+  assert.equal(call('goal_get', { sessionId: a }).goal.objective, 'Tab A goal');
+  assert.equal(call('goal_get', { sessionId: b }).goal.objective, 'Tab B goal');
+
+  // The decisive check: A's work must not touch B.
+  call('goal_next', { sessionId: a });
+  call('goal_record_evidence', { sessionId: a, criterionId: 'AC1', status: 'confirmed', surface: 'only A' });
+
+  const goalA = call('goal_get', { sessionId: a }).goal;
+  const goalB = call('goal_get', { sessionId: b }).goal;
+  assert.equal(goalA.iterations, 1);
+  assert.equal(goalA.evidence.length, 1);
+  assert.equal(goalB.iterations, 0, "B's budget untouched");
+  assert.equal(goalB.evidence.length, 0, "B's ledger untouched");
+  assert.notEqual(goalA.goalId, goalB.goalId);
+});
+
+test('each slot gets its own file and its own lock', () => {
+  reset();
+  const dir = workspaceStateDir(WS);
+  call('goal_set', { sessionId: 'sess_aaaa', objective: 'A', acceptanceCriteria: [{ text: 'x' }] });
+  call('goal_set', { slot: 'named', objective: 'B', acceptanceCriteria: [{ text: 'y' }] });
+  call('goal_set', { objective: 'C', acceptanceCriteria: [{ text: 'z' }] });
+
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+  assert.deepEqual(files, ['named.json', 'sess_aaaa.json', 'workspace.json']);
+});
+
+test('an explicit slot lets another tab deliberately pick up the same goal', () => {
+  reset();
+  call('goal_set', { sessionId: 'sess_first', slot: 'shared-work', objective: 'Handover', acceptanceCriteria: [{ text: 'x' }] });
+  // A different session, same explicit slot -> same goal.
+  const seen = call('goal_get', { sessionId: 'sess_second', slot: 'shared-work' });
+  assert.equal(seen.goal.objective, 'Handover');
+  assert.equal(seen.slot.name, 'shared-work');
+  assert.equal(seen.slot.resolvedFrom, 'explicit');
+});
+
+test('falling back to the shared slot warns once session slots exist', () => {
+  reset();
+  // No session slots yet: no warning, because sharing is not yet ambiguous.
+  call('goal_set', { objective: 'Shared', acceptanceCriteria: [{ text: 'x' }] });
+  assert.equal(call('goal_get').slotWarning, undefined);
+
+  call('goal_set', { sessionId: 'sess_somebody', objective: 'Session goal', acceptanceCriteria: [{ text: 'y' }] });
+
+  const res = call('goal_get');
+  assert.ok(res.slotWarning, 'a bare call must now be flagged');
+  assert.match(res.slotWarning, /sessionId/);
+  assert.equal(res.slot.resolvedFrom, 'fallback');
+  assert.equal(call('goal_get', { sessionId: 'sess_somebody' }).slotWarning, undefined, 'a scoped call is fine');
+});
+
+test('a pre-slot flat state file is carried into the workspace slot without being destroyed', () => {
+  reset();
+  const flat = flatStatePath(WS);
+  const dir = workspaceStateDir(WS);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(flat), { recursive: true });
+  fs.writeFileSync(
+    flat,
+    JSON.stringify({
+      version: 1,
+      workspaceRoot: WS,
+      active: {
+        goalId: 'legacy-goal',
+        objective: 'Written before slots existed',
+        workspaceRoot: WS,
+        contract: { acceptanceCriteria: [{ id: 'AC1', text: 'x', verify: '' }], constraints: [], boundaries: [], iterationPolicy: 'p', blockedStopCondition: 'b' },
+        status: 'active',
+        maxIterations: 5,
+        timeBudgetSeconds: null,
+        iterations: 3,
+        timeUsedSeconds: 10,
+        lastTickMs: Date.now(),
+        evidence: [{ seq: 1, criterionId: 'AC1', status: 'failed', surface: 'old attempt' }],
+        iterationLog: [],
+        consecutiveNoProgress: 0,
+        evidenceCountAtLastNext: 1,
+        terminal: null,
+      },
+      history: [],
+    }),
+    'utf8',
+  );
+
+  const adopted = new GoalStore({ workspaceRoot: WS, slot: WORKSPACE_SLOT });
+  assert.equal(adopted.adoptedFromFlatFile, flat, 'the adoption is reported');
+  assert.equal(adopted.read().active.objective, 'Written before slots existed');
+  assert.equal(adopted.read().active.iterations, 3, 'progress carried over');
+  assert.ok(fs.existsSync(flat), 'the old file is left alone, not moved');
+  assert.ok(fs.existsSync(path.join(dir, 'workspace.json')), 'and now lives in the slot');
+
+  // Idempotent: a second store does not re-copy over newer content.
+  const again = new GoalStore({ workspaceRoot: WS, slot: WORKSPACE_SLOT });
+  assert.equal(again.adoptedFromFlatFile, undefined);
+});
 
 test('advance() is pure enough to drive without the store', () => {
   const goal = {

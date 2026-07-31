@@ -16,7 +16,15 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { GoalStore, resolveStatePath, resolveWorkspace, legacyStatePath, looksLikeKiroInstallDir } from './lib/store.mjs';
+import {
+  GoalStore,
+  resolveStatePath,
+  resolveWorkspace,
+  legacyStatePath,
+  looksLikeKiroInstallDir,
+  workspaceStateDir,
+  WORKSPACE_SLOT,
+} from './lib/store.mjs';
 import { TOOLS, TOOLS_BY_NAME } from './lib/tools.mjs';
 
 const SERVER_NAME = 'goal-mode';
@@ -174,13 +182,27 @@ function createStoreFactory() {
   const cache = new Map();
   return {
     resolveWorkspace,
-    storeFor(workspaceRoot) {
-      let store = cache.get(workspaceRoot);
+
+    storeFor(workspaceRoot, slot = WORKSPACE_SLOT) {
+      const key = `${workspaceRoot}\u0000${slot}`;
+      let store = cache.get(key);
       if (!store) {
-        store = new GoalStore({ workspaceRoot });
-        cache.set(workspaceRoot, store);
+        store = new GoalStore({ workspaceRoot, slot });
+        cache.set(key, store);
       }
       return store;
+    },
+
+    /** Slots that already exist for a workspace. Used to warn about collisions. */
+    listSlots(workspaceRoot) {
+      try {
+        return fs
+          .readdirSync(workspaceStateDir(workspaceRoot))
+          .filter((f) => f.endsWith('.json'))
+          .map((f) => f.slice(0, -'.json'.length));
+      } catch {
+        return [];
+      }
     },
   };
 }

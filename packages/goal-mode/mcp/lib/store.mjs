@@ -95,33 +95,94 @@ export function resolveWorkspaceRoot() {
 }
 
 /**
- * Where state lives.
+ * The shared slot: one goal for the whole workspace, no session isolation.
  *
- * Default is OUTSIDE the repo (`~/.kiro/goals/<name>-<hash>.json`) so goal
- * bookkeeping never shows up in `git status`. Set KIRO_GOAL_IN_REPO=1 to store
- * it at `<workspace>/.kiro/goal/state.json` instead (useful if you want the
- * goal contract reviewed in a PR).
+ * This is what every install used before slots existed, and it stays the
+ * fallback for calls that cannot tell us which session they came from.
  */
-export function resolveStatePath(workspaceRoot) {
-  if (!workspaceRoot) throw new Error('resolveStatePath needs a workspace root');
-  if (process.env.KIRO_GOAL_IN_REPO === '1') {
-    return path.join(workspaceRoot, '.kiro', 'goal', 'state.json');
-  }
-  const storeDir =
-    process.env.KIRO_GOAL_STORE_DIR && process.env.KIRO_GOAL_STORE_DIR.trim()
-      ? path.resolve(process.env.KIRO_GOAL_STORE_DIR.trim())
-      : path.join(os.homedir(), '.kiro', 'goals');
+export const WORKSPACE_SLOT = 'workspace';
 
-  // The path IS the goal's identity, so every spelling of the same folder must
-  // produce one filename: resolve away trailing separators and `..`, unify the
-  // separators, and lowercase. The label is lowercased too -- otherwise
-  // `D:\Code` and `D:\code` would hash the same but land in two different files
-  // on a case-sensitive filesystem.
+/** Root of the goal store. */
+export function storeRoot() {
+  const override = process.env.KIRO_GOAL_STORE_DIR?.trim();
+  return override ? path.resolve(override) : path.join(os.homedir(), '.kiro', 'goals');
+}
+
+/**
+ * The stable identity of a workspace: `<label>-<hash>`.
+ *
+ * The path IS the identity, so every spelling of the same folder must produce
+ * one key -- resolve away trailing separators and `..`, unify the separators,
+ * and lowercase. The label is lowercased too, otherwise `D:\Code` and `D:\code`
+ * would hash the same but land in two different directories on a case-sensitive
+ * filesystem.
+ */
+export function workspaceKey(workspaceRoot) {
   const resolved = path.resolve(String(workspaceRoot));
   const normalised = resolved.replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
   const hash = crypto.createHash('sha1').update(normalised).digest('hex').slice(0, 10);
   const label = (path.basename(resolved) || 'workspace').toLowerCase().replace(/[^a-z0-9._-]/g, '_').slice(0, 40);
-  return path.join(storeDir, `${label}-${hash}.json`);
+  return `${label}-${hash}`;
+}
+
+/**
+ * Directory holding every slot for one workspace.
+ *
+ * Set KIRO_GOAL_IN_REPO=1 to keep it at `<workspace>/.kiro/goal/` instead, if
+ * you want goal contracts reviewed in a PR. Default is outside the repo so goal
+ * bookkeeping never shows up in `git status`.
+ */
+export function workspaceStateDir(workspaceRoot) {
+  if (!workspaceRoot) throw new Error('workspaceStateDir needs a workspace root');
+  if (process.env.KIRO_GOAL_IN_REPO === '1') {
+    return path.join(path.resolve(workspaceRoot), '.kiro', 'goal');
+  }
+  return path.join(storeRoot(), workspaceKey(workspaceRoot));
+}
+
+/** Slot names become filenames, so they have to be tame. */
+export function sanitiseSlot(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return WORKSPACE_SLOT;
+  // Separators are replaced rather than stripped, so traversal is impossible.
+  // Leading dots go too: a slot must not be able to create a hidden file.
+  const safe = trimmed
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '-')
+    .replace(/^[.\-]+/, '')
+    .replace(/[.\-]+$/, '')
+    .slice(0, 64);
+  return safe || WORKSPACE_SLOT;
+}
+
+/**
+ * Which compartment of a workspace does this call belong to?
+ *
+ * An explicit slot wins, because that is how a user deliberately names a goal
+ * or hands one between tabs. Otherwise the chat session id isolates each tab --
+ * hooks inject it into the agent's context, since MCP tool calls carry no
+ * session identity of their own. With neither, fall back to the shared slot and
+ * let the caller warn about it.
+ */
+export function resolveSlot({ slot, sessionId } = {}) {
+  if (slot && String(slot).trim()) return { slot: sanitiseSlot(slot), source: 'explicit' };
+  if (sessionId && String(sessionId).trim()) return { slot: sanitiseSlot(sessionId), source: 'session' };
+  return { slot: WORKSPACE_SLOT, source: 'fallback' };
+}
+
+export function resolveStatePath(workspaceRoot, slot = WORKSPACE_SLOT) {
+  return path.join(workspaceStateDir(workspaceRoot), `${sanitiseSlot(slot)}.json`);
+}
+
+/**
+ * Where the workspace slot lived before slots existed: a flat file next to the
+ * per-workspace directories rather than inside one.
+ */
+export function flatStatePath(workspaceRoot) {
+  if (process.env.KIRO_GOAL_IN_REPO === '1') {
+    return path.join(path.resolve(workspaceRoot), '.kiro', 'goal', 'state.json');
+  }
+  return path.join(storeRoot(), `${workspaceKey(workspaceRoot)}.json`);
 }
 
 function emptyState(workspaceRoot) {
@@ -133,13 +194,43 @@ function emptyState(workspaceRoot) {
  * in Kiro is the install dir. Only used by the one-shot `--adopt` migration.
  */
 export function legacyStatePath() {
-  return resolveStatePath(path.resolve(process.cwd()));
+  return flatStatePath(path.resolve(process.cwd()));
 }
 
 export class GoalStore {
   constructor(options = {}) {
     this.workspaceRoot = options.workspaceRoot ?? resolveWorkspaceRoot();
-    this.statePath = options.statePath ?? resolveStatePath(this.workspaceRoot);
+    this.slot = sanitiseSlot(options.slot ?? WORKSPACE_SLOT);
+    this.statePath = options.statePath ?? resolveStatePath(this.workspaceRoot, this.slot);
+    if (!options.statePath) this.#adoptFlatFile();
+  }
+
+  /**
+   * Carry a pre-slot goal forward into the workspace slot, once.
+   *
+   * Copies rather than moves: another Kiro window may still be running a
+   * pre-slot server that writes to the flat file, and destroying its state
+   * would be worse than leaving an inert duplicate behind. `doctor` reports the
+   * leftover, `prune` removes it.
+   */
+  #adoptFlatFile() {
+    if (this.slot !== WORKSPACE_SLOT) return;
+    const flat = flatStatePath(this.workspaceRoot);
+    if (flat === this.statePath) return;
+    try {
+      if (fs.existsSync(this.statePath) || !fs.existsSync(flat)) return;
+      fs.mkdirSync(path.dirname(this.statePath), { recursive: true });
+      fs.copyFileSync(flat, this.statePath);
+      this.adoptedFromFlatFile = flat;
+    } catch {
+      // Unwritable store: fall back to reading the flat file in place so a
+      // read-only situation degrades to the old behaviour instead of failing.
+      try {
+        if (fs.existsSync(flat)) this.statePath = flat;
+      } catch {
+        /* nothing more to try */
+      }
+    }
   }
 
   read() {

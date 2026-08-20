@@ -57,11 +57,11 @@ The user restarts it with `/goal resume`.
 
 | Event | Goal survives? |
 |---|---|
-| New chat session | Yes — state is on disk, per workspace |
+| New chat session | Yes — state is on disk, per workspace, and per chat session when hooks inject `GOAL_SLOT` |
 | Kiro restart | Yes |
 | Context compaction | Yes — the contract is re-read from `goal_get` / `goal_next`, not from your context |
 | Switching workspace | No — each workspace has its own goal |
-| Two chat tabs in one workspace | They share the same goal. That is a known simplification |
+| Two chat tabs in one workspace | Isolated when `sessionId` is passed (hooks print `GOAL_SLOT`). Omitting it falls back to a shared workspace slot |
 | `goal_clear` | No, but file changes stay on disk. Clearing is not a revert |
 
 ## Stale goals

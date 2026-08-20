@@ -18,7 +18,7 @@ function workspaceHash(root) {
   if (typeof root !== 'string' || root === '') {
     throw new TypeError('workspaceHash: root must be a non-empty string');
   }
-  const normalised = root.replace(/\\/g, '/').toLowerCase();
+  const normalised = root.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
   return crypto.createHash('sha256').update(normalised, 'utf8').digest('hex').slice(0, 16);
 }
 
@@ -51,21 +51,20 @@ function sessionMessagesFile(home, root, sessionId) {
 }
 
 /**
- * `~/.kiro/side-sessions` -- owned by us. Deliberately a sibling of Kiro's
- * `sessions/` rather than a child, so a buggy glob in our own cleanup code can
- * never walk into Kiro's data.
+ * `~/.kiro/side-conversations` -- owned by us. Sibling of Kiro's `sessions/`,
+ * so a buggy glob in cleanup cannot walk into Kiro's data.
  */
 function sideSessionsRoot(home) {
-  return path.join(kiroHome(home), 'side-sessions');
+  return path.join(kiroHome(home), 'side-conversations');
 }
 
-/** `~/.kiro/side-sessions/<auxSessionId>` */
+/** `~/.kiro/side-conversations/<auxSessionId>` */
 function sideSessionDir(home, auxSessionId) {
   assertSessionId(auxSessionId);
   return path.join(sideSessionsRoot(home), auxSessionId);
 }
 
-/** `~/.kiro/side-sessions/registry.json` -- which aux sessions we created. */
+/** `~/.kiro/side-conversations/registry.json` -- which aux sessions we created. */
 function registryFile(home) {
   return path.join(sideSessionsRoot(home), 'registry.json');
 }

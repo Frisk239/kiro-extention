@@ -10,9 +10,9 @@
  * those paths go anywhere near the running turn.
  *
  * The hook CLI decides *what* runs next and parks it in `state.dispatch`.
- * This file notices that and performs the submit via
- * `kiroAgent.focusChatInput({ prompt, submit: true })`, which drives Kiro's own
- * composer exactly as if the user had typed it.
+ * This file notices that and hands the submit to the Prompt Dispatcher
+ * Adapter (core/dispatcher.js), which drives Kiro's own composer exactly as
+ * if the user had typed it. No other code mentions Kiro's private commands.
  *
  * Plain CommonJS, zero dependencies, no build step.
  */
@@ -39,6 +39,8 @@ function loadCore(name) {
 
 const store = loadCore('store.js');
 const queue = loadCore('queue.js');
+const { createPromptDispatcher } = loadCore('dispatcher.js');
+const { createDispatchController } = loadCore('controller.js');
 
 const CONFIG_ROOT = 'kiroTaskQueue';
 const INSTANCE_ID = `${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
@@ -49,7 +51,7 @@ let watcher;
 let pollTimer;
 let settleTimer;
 let output;
-let dispatchInFlight = false;
+let controller;
 let lastSeenSignature = '';
 
 // ---------------------------------------------------------------------------
@@ -100,129 +102,102 @@ function mutate(mutator) {
 // Turning a queued task into a chat submission
 // ---------------------------------------------------------------------------
 
-function escapeHtml(text) {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+/**
+ * Build the dispatch controller for the current configuration. Rebuilt when
+ * the settings change; the controller owns the claim/dispatch mechanics and
+ * talks to Kiro only through the Prompt Dispatcher Adapter.
+ */
+function configSignature() {
+  return [
+    'enabled',
+    'autoStart',
+    'staleDispatchSeconds',
+    'awaitingStartSeconds',
+    'dispatchMode',
+    'multilineMode',
+    'stateFile',
+  ].map((k) => `${k}=${JSON.stringify(config().get(k))}`).join('|');
 }
 
-/**
- * Shape the prompt for `insertContent`.
- *
- * The chat composer is a TipTap editor. Handed a bare string, `insertContent`
- * parses it as HTML, which silently eats newlines and would interpret any `<`
- * in the text. So:
- *
- *   nodes  (default) ProseMirror JSON -- one paragraph per blank-line block,
- *                    hard breaks for single newlines. Nothing is re-parsed.
- *   br               HTML-escaped text with <br> for newlines.
- *   raw              the string as-is, warts and all.
- */
-function buildPromptPayload(text, mode) {
-  if (mode === 'raw') return text;
-  if (mode === 'br') return escapeHtml(text).replace(/\r?\n/g, '<br>');
+let lastConfigSignature = '';
 
-  const blocks = text.split(/\r?\n\s*\r?\n/);
-  return blocks.map((block) => {
-    const content = [];
-    const lines = block.split(/\r?\n/);
-    lines.forEach((line, i) => {
-      if (i > 0) content.push({ type: 'hardBreak' });
-      if (line.length) content.push({ type: 'text', text: line });
-    });
-    return { type: 'paragraph', content };
+function makeController() {
+  const dispatcher = createPromptDispatcher({
+    executeCommand: (command, ...args) => vscode.commands.executeCommand(command, ...args),
   });
+  controller = createDispatchController({
+    store,
+    queue,
+    dispatcher,
+    owner: INSTANCE_ID,
+    config: {
+      enabled: config().get('enabled'),
+      autoStart: config().get('autoStart'),
+      staleDispatchSeconds: config().get('staleDispatchSeconds'),
+      awaitingStartSeconds: config().get('awaitingStartSeconds'),
+      dispatchMode: config().get('dispatchMode'),
+      multilineMode: config().get('multilineMode'),
+      stateFile: (config().get('stateFile') || '').trim(),
+    },
+  });
+  lastConfigSignature = configSignature();
+  return controller;
 }
 
-/**
- * Hand one task to Kiro.
- *
- * Returns true only when the submit call resolved, because the caller uses that
- * to decide between `confirmDispatch` and putting the task back.
- */
-async function submitToChat(text, sessionId) {
-  const mode = config().get('dispatchMode') || 'chatInput';
-
-  if (mode === 'acp') {
-    // Exact text, no editor round-trip. Needs the session id the hooks saw.
-    if (!sessionId) throw new Error('dispatchMode "acp" needs a session id; none recorded yet');
-    await vscode.commands.executeCommand('kiroAgent.sessions.sendPrompt', sessionId, text);
-    return 'acp';
-  }
-
-  const payload = {
-    prompt: buildPromptPayload(text, config().get('multilineMode') || 'nodes'),
-    submit: true,
-    clear: true,
-    ensureSession: true,
-    // Suppress Kiro's default behaviour of appending a reference built from the
-    // current editor selection. '' is falsy in the webview handler but survives
-    // the extension's `?? buildSelectionReference(...)` fallback.
-    reference: '',
-  };
-  await vscode.commands.executeCommand('kiroAgent.focusChatInput', payload);
-  return 'chatInput';
+/** The controller follows the settings even if the change event was missed. */
+function currentController() {
+  if (!controller || configSignature() !== lastConfigSignature) makeController();
+  return controller;
 }
 
 /**
  * The whole point of the extension: if a hand-off is parked and the agent is
- * idle, submit it.
- *
- * Every guard here exists because submitting at the wrong moment would cancel
- * the user's running turn -- the exact thing the queue is supposed to prevent.
+ * idle, submit it through the controller (which owns every guard and every
+ * write). This wrapper only translates the controller's action into UI.
  */
 async function tryDispatch({ reason = 'poll' } = {}) {
-  if (dispatchInFlight) return;
-  if (!config().get('enabled')) return;
-
   const t = target();
-  if (!t) return;
-
-  let state = store.readState(t.statePath, t.workspaceRoot);
-  if (state.paused) return;
-  if (state.agent.busy) return;
-
-  // Nothing parked? Promote here, so "queue something while idle" starts it
-  // without waiting for a turn to end.
-  if (!state.dispatch) {
-    if (!config().get('autoStart')) return;
-    if (!queue.pendingTasks(state).length) return;
-    if (queue.activeTask(state)) return;
-    const promoted = store.update(t, (s) => queue.promoteNext(s, { at: Date.now() }));
-    state = promoted.state;
-    if (!promoted.result.ok) return;
-    log(`promoted ${promoted.result.task.id} (${reason}, agent idle)`);
-  }
-
-  const staleSeconds = Number(config().get('staleDispatchSeconds')) || 120;
-  const claim = store.update(t, (s) => {
-    queue.reapStaleDispatch(s, { staleMs: staleSeconds * 1000 });
-    if (!s.dispatch) return { ok: false, reason: 'no_dispatch' };
-    return queue.claimDispatch(s, { owner: INSTANCE_ID });
-  });
-  if (!claim.result.ok) {
-    if (claim.result.reason === 'claimed_elsewhere') log(`dispatch held by another window (${claim.result.heldBy})`);
-    refresh();
-    return;
-  }
-
-  const { taskId, text, sessionId } = claim.result.dispatch;
-  dispatchInFlight = true;
-  try {
-    const via = await submitToChat(text, sessionId);
-    store.update(t, (s) => queue.confirmDispatch(s, { taskId }));
-    log(`dispatched ${taskId} via ${via} (${reason})`);
-    if (config().get('notifyOnStart')) {
-      const label = text.split('\n')[0].slice(0, 60);
-      vscode.window.setStatusBarMessage(`$(rocket) Queue → ${label}`, 4000);
+  if (!t) return { action: 'no_workspace' };
+  const out = await currentController().tryDispatch({ reason, target: t });
+  switch (out.action) {
+    case 'dispatched': {
+      log(`dispatched ${out.taskId} via ${out.via} (${reason})`);
+      if (config().get('notifyOnStart')) {
+        const text = out.taskId ? (store.readState(t.statePath, t.workspaceRoot).tasks.find((x) => x.id === out.taskId)?.text || '') : '';
+        const label = text.split('\n')[0].slice(0, 60);
+        vscode.window.setStatusBarMessage(`$(rocket) Queue → ${label}`, 4000);
+      }
+      break;
     }
-  } catch (err) {
-    const message = err && err.message ? err.message : String(err);
-    log(`dispatch FAILED for ${taskId}: ${message}`);
-    store.update(t, (s) => queue.failDispatch(s, { taskId, error: message, retry: true }));
-    vscode.window.showErrorMessage(`Kiro Task Queue: could not submit the queued prompt (${message}). It stays in the queue.`);
-  } finally {
-    dispatchInFlight = false;
-    refresh();
+    case 'failed': {
+      log(`dispatch FAILED: ${out.error}`);
+      if (out.code === 'command_not_found') {
+        vscode.window.showWarningMessage(
+          `Kiro Task Queue: a Kiro command this extension relies on is gone (${out.error}). The task stays in the queue. Check docs/COMPATIBILITY.md — a Kiro update may have changed the private commands.`,
+        );
+      } else {
+        vscode.window.showErrorMessage(
+          `Kiro Task Queue: could not submit the queued prompt (${out.error}). It stays in the queue.`,
+        );
+      }
+      break;
+    }
+    case 'delivery_unknown': {
+      log(`dispatch OUTCOME UNKNOWN for ${out.taskId}: ${out.error}`);
+      vscode.window.showWarningMessage(
+        'Kiro Task Queue: the prompt may or may not have reached Kiro. It will not be sent again automatically — review it in the Task Queue view.',
+      );
+      break;
+    }
+    case 'claim_refused': {
+      if (out.reason === 'claimed_elsewhere') log(`dispatch held by another window (${out.heldBy})`);
+      break;
+    }
+    default:
+      break;
   }
+  refresh();
+  return out;
 }
 
 /** Wait for the UI to settle after a turn ends before submitting. */
@@ -260,13 +235,14 @@ function renderStatusBar(state) {
   }
 
   const icon = s.paused ? '$(debug-pause)' : s.active ? '$(sync~spin)' : '$(list-ordered)';
-  statusItem.text = `${icon} Queue ${s.pending}${s.active ? ' +1 running' : ''}`;
+  const attention = s.counts.delivery_unknown || 0;
+  statusItem.text = `${icon} Queue ${s.pending}${s.active ? ' +1 running' : ''}${attention ? ` !${attention}` : ''}`;
 
   const md = new vscode.MarkdownString();
   md.isTrusted = false;
   md.supportThemeIcons = true;
   md.appendMarkdown(`**Kiro Task Queue** — ${s.paused ? 'paused' : 'active'}, agent ${s.busy ? 'busy' : 'idle'}\n\n`);
-  if (s.active) md.appendMarkdown(`$(sync) **now** ${s.active.label}\n\n`);
+  if (s.active) md.appendMarkdown(`$(sync) **now** ${s.active.label} (${s.active.status})\n\n`);
   const pending = queue.pendingTasks(state);
   if (pending.length) {
     md.appendMarkdown(`---\n\n`);
@@ -275,12 +251,69 @@ function renderStatusBar(state) {
   } else {
     md.appendMarkdown(`_Queue empty._\n\n`);
   }
-  md.appendMarkdown(`---\n\nClick to manage. Add a task with the **Add Task to Queue** command.`);
+  if (s.counts.awaiting_start) md.appendMarkdown(`$(clock) ${s.counts.awaiting_start} submitted, waiting to start\n\n`);
+  if (attention) md.appendMarkdown(`$(warning) ${attention} need${attention === 1 ? 's' : ''} attention — review in the Task Queue view\n\n`);
+  md.appendMarkdown(`---\n\nClick to manage. Queue with the **Queue for After Current Turn** command.\n\n_One queue per workspace — every chat tab in this workspace shares it._`);
 
   statusItem.tooltip = md;
   statusItem.command = `${CONFIG_ROOT}.show`;
   statusItem.backgroundColor = s.paused ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
   statusItem.show();
+}
+
+const SECTION_ORDER = [
+  ['pending', 'Waiting for current turn', 'list-ordered'],
+  ['awaiting_start', 'Waiting to start', 'clock'],
+  ['running', 'Running', 'sync~spin'],
+  ['delivery_unknown', 'Needs attention', 'warning'],
+  ['recent', 'Recent', 'history'],
+];
+
+const TASK_ICONS = {
+  pending: 'circle-outline',
+  awaiting_start: 'clock',
+  running: 'sync~spin',
+  delivery_unknown: 'warning',
+  done: 'check',
+  cancelled: 'close',
+  failed: 'error',
+};
+
+const TASK_CONTEXT = {
+  pending: 'queuePending',
+  awaiting_start: 'queueAwaiting',
+  running: 'queueRunning',
+  delivery_unknown: 'queueUnknown',
+};
+
+function taskDescription(t, pendingIndex) {
+  switch (t.status) {
+    case 'pending': return `#${pendingIndex + 1}`;
+    case 'awaiting_start': return 'waiting to start';
+    case 'running': return 'running';
+    case 'delivery_unknown': return 'needs attention';
+    default: return t.status;
+  }
+}
+
+function taskTooltip(t) {
+  const lines = [t.text];
+  if (t.attempt) {
+    const a = t.attempt;
+    if (a.intent === 'immediate') lines.push('Sent immediately at your request.');
+    if (a.sessionId) lines.push(`session: ${a.sessionId}`);
+    if (a.submitResolvedAt) lines.push(`submitted: ${new Date(a.submitResolvedAt).toLocaleTimeString()}`);
+    if (a.startObservedAt) lines.push(`start observed: ${new Date(a.startObservedAt).toLocaleTimeString()}`);
+    if (a.unknownReason) lines.push(`why it needs attention: ${a.unknownReason}`);
+    for (const ev of (a.evidence || []).slice(-3)) {
+      lines.push(`· ${new Date(ev.at).toLocaleTimeString()} ${ev.kind}${ev.detail ? ` (${ev.detail})` : ''}`);
+    }
+    if (a.lastError) lines.push(`last error: ${a.lastError}`);
+  }
+  for (const h of (t.history || []).slice(-4)) {
+    lines.push(`· ${new Date(h.at).toLocaleTimeString()} ${h.kind}${h.detail ? ` (${h.detail})` : ''}`);
+  }
+  return lines.join('\n');
 }
 
 class QueueTreeProvider {
@@ -305,28 +338,24 @@ class QueueTreeProvider {
       return [item];
     }
 
-    const items = [];
-    const active = queue.activeTask(state);
-    if (active) {
-      const item = new vscode.TreeItem(active.label, vscode.TreeItemCollapsibleState.None);
-      item.description = active.status;
-      item.iconPath = new vscode.ThemeIcon(active.status === 'running' ? 'sync~spin' : 'debug-start');
-      item.tooltip = active.text;
-      item.id = active.id;
-      item.contextValue = 'queueActive';
-      items.push(item);
+    const buckets = { pending: [], awaiting_start: [], running: [], delivery_unknown: [], recent: [] };
+    for (const t of state.tasks) {
+      if (buckets[t.status]) buckets[t.status].push(t);
+      else if (['done', 'cancelled', 'failed'].includes(t.status)) buckets.recent.push(t);
     }
+    buckets.recent = buckets.recent.slice(-5);
 
-    const pending = queue.pendingTasks(state);
-    pending.forEach((t, i) => {
-      const item = new vscode.TreeItem(t.label, vscode.TreeItemCollapsibleState.None);
-      item.description = `#${i + 1}`;
-      item.iconPath = new vscode.ThemeIcon('circle-outline');
-      item.tooltip = t.text;
-      item.id = t.id;
-      item.contextValue = 'queuePending';
-      items.push(item);
-    });
+    const items = [];
+    for (const [status, title, icon] of SECTION_ORDER) {
+      const list = buckets[status];
+      if (!list.length) continue;
+      const header = new vscode.TreeItem(`${title}`, vscode.TreeItemCollapsibleState.None);
+      header.description = String(list.length);
+      header.iconPath = new vscode.ThemeIcon(icon);
+      header.contextValue = 'queueSection';
+      items.push(header);
+      list.forEach((t, i) => items.push(this.taskItem(t, i)));
+    }
 
     if (!items.length) {
       const item = new vscode.TreeItem(
@@ -334,11 +363,23 @@ class QueueTreeProvider {
         vscode.TreeItemCollapsibleState.None,
       );
       item.iconPath = new vscode.ThemeIcon('add');
-      item.command = { command: `${CONFIG_ROOT}.add`, title: 'Add Task to Queue' };
+      item.command = { command: `${CONFIG_ROOT}.add`, title: 'Queue for after the current turn' };
+      item.description = 'one queue per workspace';
+      item.tooltip = 'One queue shared by every chat tab in this workspace. Tasks are not tied to a single conversation.';
       item.contextValue = 'queueEmpty';
       items.push(item);
     }
     return items;
+  }
+
+  taskItem(t, pendingIndex = -1) {
+    const item = new vscode.TreeItem(t.label, vscode.TreeItemCollapsibleState.None);
+    item.description = taskDescription(t, pendingIndex);
+    item.iconPath = new vscode.ThemeIcon(TASK_ICONS[t.status] || 'circle-outline');
+    item.tooltip = taskTooltip(t);
+    item.id = t.id;
+    item.contextValue = TASK_CONTEXT[t.status] || 'queueRecent';
+    return item;
   }
 }
 
@@ -383,14 +424,108 @@ function addTask(text, { front = false, source = 'manual', silent = false } = {}
 
 async function promptForTask({ front = false } = {}) {
   const text = await vscode.window.showInputBox({
-    title: front ? 'Run next in the Kiro queue' : 'Add to the Kiro queue',
-    prompt: 'This is queued, not sent. It runs after the current task finishes. Use \\n for line breaks.',
+    title: front ? 'Run next in the Kiro queue' : 'Queue — after current turn finishes',
+    prompt: 'This is queued, not sent. It runs when the current turn ends, without interrupting it. Use \\n for line breaks.',
     placeHolder: 'e.g. now add tests for the queue engine',
     ignoreFocusOut: true,
   });
   if (text === undefined) return;
   // showInputBox is single-line; let people express newlines explicitly.
   addTask(text.replace(/\\n/g, '\n'), { front });
+}
+
+/**
+ * "Send to Kiro now" -- the explicit, risky override.
+ *
+ * Creates a persistent task with intent 'immediate' and hands it to the
+ * controller through the normal promote/dispatch path (no temporary bypass).
+ * If a turn is running, the user is told in plain words that it will be
+ * interrupted, and must confirm.
+ */
+async function sendNow() {
+  const text = await vscode.window.showInputBox({
+    title: 'Send to Kiro now',
+    prompt: 'Submits immediately through the chat input. If Kiro is mid-turn, the running task is interrupted.',
+    placeHolder: 'e.g. fix the failing test',
+    ignoreFocusOut: true,
+  });
+  if (text === undefined) return;
+  const trimmed = text.replace(/\\n/g, '\n').trim();
+  if (!trimmed) return;
+
+  const t = target();
+  if (!t) return;
+  const state = store.readState(t.statePath, t.workspaceRoot);
+  if (state.agent.busy) {
+    const answer = await vscode.window.showWarningMessage(
+      'Kiro looks busy. Sending now cancels the running turn and starts this prompt instead. The interrupted work is not lost, but it stops.',
+      { modal: true },
+      'Send anyway',
+    );
+    if (answer !== 'Send anyway') return;
+  }
+
+  // Create the persistent task and attempt first; only then hand it to the
+  // controller. Promote while `busy` still reflects the running turn, so the
+  // attempt knows an old-turn Stop is expected; then release the flag.
+  const out = mutate((s) => {
+    const added = queue.addTask(s, { text: trimmed, intent: 'immediate', source: 'sendNow' });
+    if (!added.ok) return { ok: false, reason: added.reason };
+    const promoted = queue.promoteNext(s, { force: true });
+    if (!promoted.ok) return { ok: false, reason: promoted.reason };
+    s.agent.busy = false;
+    return { ok: true, task: added.task };
+  });
+  if (!out || !out.result.ok) {
+    if (out && out.result.reason === 'task_active') {
+      vscode.window.showInformationMessage(
+        'Kiro Task Queue: a queued task is already running. Your message stays at the front of the queue and goes next.',
+      );
+    }
+    return;
+  }
+  await tryDispatch({ reason: 'send-now' });
+}
+
+/** Show why a delivery_unknown task needs attention. */
+async function explainUnknown(item) {
+  const { state } = readState();
+  const task = state && item && item.id ? queue.findTask(state, item.id) : null;
+  if (!task) return;
+  const a = task.attempt;
+  const bits = [
+    task.text,
+    '',
+    `status: ${task.status}`,
+    a && a.unknownReason ? `why: ${a.unknownReason}` : 'why: unknown',
+  ];
+  if (a && a.submitResolvedAt) bits.push(`submitted at: ${new Date(a.submitResolvedAt).toLocaleTimeString()}`);
+  if (a && a.lastError) bits.push(`last error: ${a.lastError}`);
+  if (a && a.evidence.length) {
+    bits.push('', 'events:');
+    for (const ev of a.evidence) bits.push(`  ${new Date(ev.at).toLocaleTimeString()} ${ev.kind}${ev.detail ? ` — ${ev.detail}` : ''}`);
+  }
+  bits.push('', 'It is never sent again automatically. Retry it explicitly, or dismiss it.');
+  vscode.window.showInformationMessage(bits.join('\n'), { modal: true });
+}
+
+/** Explicit user retry: back to pending, a fresh attempt at next promotion. */
+function retryUnknown(item) {
+  if (!item || !item.id) return;
+  const out = mutate((s) => queue.retryDeliveryUnknown(s, { taskId: item.id }));
+  if (out && out.result.ok) {
+    vscode.window.setStatusBarMessage('$(rocket) Retried — goes next time the queue advances', 4000);
+    scheduleDispatch('retry-unknown');
+  }
+}
+
+/** Explicit dismissal: the unknown delivery is cancelled for good. */
+function dismissUnknown(item) {
+  if (!item || !item.id) return;
+  const out = mutate((s) => queue.dismissDeliveryUnknown(s, { taskId: item.id }));
+  if (out && out.result.ok) {
+    vscode.window.setStatusBarMessage('$(trash) Dismissed', 3000);
+  }
 }
 
 async function showManager() {
@@ -401,10 +536,12 @@ async function showManager() {
   }
   const pending = queue.pendingTasks(state);
   const active = queue.activeTask(state);
+  const unknown = state.tasks.filter((t) => t.status === 'delivery_unknown');
 
   const picks = [];
-  picks.push({ label: '$(add) Add task…', action: 'add' });
-  if (pending.length) picks.push({ label: '$(rocket) Run next now', action: 'runNext', description: 'ignores the idle check' });
+  picks.push({ label: '$(add) Queue — after current turn', action: 'add' });
+  picks.push({ label: '$(rocket) Send to Kiro now', action: 'sendNow', description: 'may interrupt the running turn' });
+  if (pending.length) picks.push({ label: '$(play) Run next now', action: 'runNext', description: 'ignores the idle check; may interrupt' });
   picks.push({
     label: state.paused ? '$(play) Resume queue' : '$(debug-pause) Pause queue',
     action: state.paused ? 'resume' : 'pause',
@@ -415,6 +552,18 @@ async function showManager() {
   if (active) {
     picks.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
     picks.push({ label: `$(sync~spin) ${active.label}`, description: active.status, action: 'noop' });
+  }
+  if (unknown.length) {
+    picks.push({ label: 'Needs attention', kind: vscode.QuickPickItemKind.Separator });
+    unknown.forEach((t) => {
+      picks.push({
+        label: `$(warning) ${t.label}`,
+        description: t.attempt && t.attempt.unknownReason ? t.attempt.unknownReason.slice(0, 40) : 'outcome unknown',
+        detail: '$(sync) retry   $(trash) dismiss  — pick to choose',
+        action: 'unknownTask',
+        taskId: t.id,
+      });
+    });
   }
   if (pending.length) {
     picks.push({ label: 'Pending', kind: vscode.QuickPickItemKind.Separator });
@@ -430,20 +579,43 @@ async function showManager() {
   }
 
   const chosen = await vscode.window.showQuickPick(picks, {
-    title: `Kiro Task Queue — ${pending.length} pending, agent ${state.agent.busy ? 'busy' : 'idle'}`,
+    title: `Kiro Task Queue (one per workspace, shared by all chat tabs) — ${pending.length} pending, agent ${state.agent.busy ? 'busy' : 'idle'}`,
     placeHolder: 'Pick an action',
   });
   if (!chosen) return;
 
   switch (chosen.action) {
     case 'add': return promptForTask();
+    case 'sendNow': return sendNow();
     case 'runNext': return runNextNow();
     case 'pause': return setPaused(true);
     case 'resume': return setPaused(false);
     case 'clear': return clearQueue();
     case 'openState': return openStateFile();
+    case 'unknownTask': return unknownTaskActions(chosen.taskId);
     case 'task': return taskActions(chosen.taskId);
     default: return undefined;
+  }
+}
+
+async function unknownTaskActions(taskId) {
+  const { state } = readState();
+  const task = state && queue.findTask(state, taskId);
+  if (!task) return;
+  const chosen = await vscode.window.showQuickPick(
+    [
+      { label: '$(info) Why is it unknown?', action: 'explain' },
+      { label: '$(sync) Retry sending', action: 'retry' },
+      { label: '$(trash) Dismiss', action: 'dismiss' },
+    ],
+    { title: `${task.label} — outcome unknown`, placeHolder: 'It will never be sent again automatically.' },
+  );
+  if (!chosen) return;
+  switch (chosen.action) {
+    case 'explain': return explainUnknown({ id: taskId });
+    case 'retry': return retryUnknown({ id: taskId });
+    case 'dismiss': return dismissUnknown({ id: taskId });
+    default: break;
   }
 }
 
@@ -519,12 +691,18 @@ async function runNextNow() {
       'Submit anyway',
     );
     if (answer !== 'Submit anyway') return;
-    store.update(t, (s) => {
+  }
+  store.update(t, (s) => {
+    // Promote first, while `busy` still reflects the running turn, so the
+    // attempt records submittedWhileBusy and the old turn's Stop is ignored.
+    // Then release the flag so the dispatch below is allowed to run.
+    const promoted = queue.promoteNext(s, { force: true });
+    if (promoted.ok) {
       s.agent.busy = false;
       return { ok: true };
-    });
-  }
-  store.update(t, (s) => queue.promoteNext(s, { force: true }));
+    }
+    return { ok: false, reason: promoted.reason };
+  });
   await tryDispatch({ reason: 'manual' });
 }
 
@@ -575,7 +753,10 @@ async function openStateFile() {
  * React to the CLI writing the state file.
  *
  * The signature is what we act on, not the raw event: the file gets rewritten
- * on every hook and we only care when the queue's shape actually changed.
+ * on every hook and we only repaint when the queue's shape actually changed.
+ * The controller, however, gets a pass on every tick: its recovery work
+ * (stale hand-offs, awaiting_start timeouts, orphaned submits) must run even
+ * when the visible state is static.
  */
 function onStateChanged() {
   const { state } = readState();
@@ -587,9 +768,10 @@ function onStateChanged() {
     queue.pendingTasks(state).length,
     queue.activeTask(state)?.id || '-',
   ].join('|');
-  if (signature === lastSeenSignature) return;
-  lastSeenSignature = signature;
-  refresh();
+  if (signature !== lastSeenSignature) {
+    lastSeenSignature = signature;
+    refresh();
+  }
   if (!state.agent.busy && !state.paused) scheduleDispatch('state-change');
 }
 
@@ -636,8 +818,11 @@ function activate(context) {
   const register = (name, handler) =>
     context.subscriptions.push(vscode.commands.registerCommand(`${CONFIG_ROOT}.${name}`, handler));
 
+  makeController();
+
   register('add', () => promptForTask());
   register('addNext', () => promptForTask({ front: true }));
+  register('sendNow', sendNow);
   register('addFromSelection', addFromSelection);
   register('addFromClipboard', addFromClipboard);
   register('show', showManager);
@@ -650,6 +835,9 @@ function activate(context) {
   });
   register('clear', clearQueue);
   register('openStateFile', openStateFile);
+  register('explainUnknown', explainUnknown);
+  register('retryUnknown', retryUnknown);
+  register('dismissUnknown', dismissUnknown);
   register('refresh', () => {
     rewatch(context);
     lastSeenSignature = '';
@@ -682,6 +870,7 @@ function activate(context) {
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration(CONFIG_ROOT)) return;
+      makeController();
       restartPoll(context);
       rewatch(context);
       refresh();
@@ -768,13 +957,11 @@ module.exports = {
   deactivate,
   // Exposed for the headless harness in test/run-tests.mjs.
   __test: {
-    buildPromptPayload,
-    escapeHtml,
     tryDispatch,
     addTask,
     target,
     get dispatchInFlight() {
-      return dispatchInFlight;
+      return Boolean(controller && controller.inFlight);
     },
   },
 };

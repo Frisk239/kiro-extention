@@ -1,0 +1,36 @@
+{
+  "name": "kiro-side-conversation",
+  "displayName": "Kiro Side Conversation",
+  "description": "Open a floating side conversation that inherits a frozen snapshot of the current Kiro session.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.94.0"
+  },
+  "categories": ["Other"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "kiroSideConversation.open",
+        "title": "Open Side Conversation",
+        "category": "Kiro Side"
+      },
+      {
+        "command": "kiroSideConversation.end",
+        "title": "End Side Conversation",
+        "category": "Kiro Side"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "kiroSideConversation.open",
+        "key": "ctrl+alt+b",
+        "mac": "cmd+alt+b"
+      }
+    ]
+  }
+}

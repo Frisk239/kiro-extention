@@ -12,7 +12,7 @@
 
 Kiro **没有公开（declared）** 的扩展 API 来操作 chat agent：`package.json` 里没有声明相关命令，`kiro.kiro-agent` 也没有导出可用的 exports，官方文档里也没有这类 API。
 
-> **更正。** 这一节原来写的是「Kiro 没有给第三方扩展提供任何操作 chat agent 的 API」，那个说法过头了，同仓库的 [side-session FINDINGS.md](../side-session/docs/FINDINGS.md) 指出了这一点：kiro-agent 用 `registerCommand` 注册了约 50 个**未在 `package.json` 声明**的命令，其中若干构成了会话编排能力。同仓库的 [task-queue](../task-queue) 就是靠 `kiroAgent.focusChatInput({ prompt, submit: true })` 真的往 chat 里提交 prompt 的。
+> **更正。** 这一节原来写的是「Kiro 没有给第三方扩展提供任何操作 chat agent 的 API」，那个说法过头了，同仓库的 [side-conversation FINDINGS.md](../side-conversation/docs/FINDINGS.md) 指出了这一点：kiro-agent 用 `registerCommand` 注册了约 50 个**未在 `package.json` 声明**的命令，其中若干构成了会话编排能力。同仓库的 [task-queue](../task-queue) 就是靠 `kiroAgent.focusChatInput({ prompt, submit: true })` 真的往 chat 里提交 prompt 的。
 >
 > 所以准确的说法是：**存在可用的私有命令，但没有受支持的公开 API。** 未声明意味着不保证兼容，Kiro 升级随时可能改掉。本包因此仍然选择只用 Kiro 自己的扩展机制（MCP + skill + hook）来实现主流程 —— 那些是有文档、有版本承诺的面。如果将来要把续跑改成扩展驱动，`focusChatInput` 是可行的路，但那是拿稳定性换即时性。
 
@@ -22,7 +22,7 @@ Kiro **没有公开（declared）** 的扩展 API 来操作 chat agent：`packag
 | --- | --- |
 | SQLite 表存 thread goal | `mcp/lib/store.mjs` —— 按 workspace 存一份 JSON，原子写入 |
 | app-server 的 JSON-RPC 方法 | MCP 协议（`mcp/goal-server.mjs`，手写 stdio JSON-RPC，零依赖） |
-| 模型可见的 `create_goal` / `update_goal` / `get_goal` | 9 个 MCP 工具（`mcp/lib/tools.mjs`） |
+| 模型可见的 `create_goal` / `update_goal` / `get_goal` | 10 个 MCP 工具（`mcp/lib/tools.mjs`） |
 | runtime 的续跑调度 + 预算记账 | `goal_next` 这个"循环原语" + `mcp/lib/goal.mjs` 状态机 |
 | TUI 的斜杠命令 + 状态栏 | Skill `/goal`（`skills/goal/SKILL.md`）+ 可选的状态栏扩展 |
 
@@ -124,13 +124,15 @@ node "$HOME\.kiro\goal-mode\mcp\goal-server.mjs" --selftest
 node "$HOME\.kiro\goal-mode\mcp\test\run-tests.mjs"
 ```
 
-然后重启 Kiro（或在 Kiro 面板的 MCP Servers 里 reconnect `goalmode`），确认连上并列出 9 个工具。
+然后重启 Kiro（或在 Kiro 面板的 MCP Servers 里 reconnect `goalmode`），确认连上并列出 10 个工具。
 
 卸载：
 
 ```powershell
 node uninstall.mjs            # 也会删掉历史目标记录
 node uninstall.mjs --keep-state
+node uninstall.mjs --hook "D:\path\to\project"
+node uninstall.mjs --pin "D:\path\to\project"
 ```
 
 ---
@@ -182,7 +184,7 @@ goal_next ──▶ verdict "continue" ──▶ 干活 ──▶ 跑验证 ─�
 3. `goal_record_evidence` 把命令、退出码、关键输出记进证据台账，**失败也要记**
 4. 再调 `goal_next`
 
-### 9 个工具
+### 10 个工具
 
 | 工具 | 谁调 | 作用 |
 | --- | --- | --- |
@@ -206,9 +208,8 @@ goal_next ──▶ verdict "continue" ──▶ 干活 ──▶ 跑验证 ─�
 | `ready_to_complete` | 所有验收标准都有 confirmed 证据 | 复核台账 → `goal_complete` |
 | `stop_budget` | 迭代上限或时间预算用尽 | 报告进展、未满足项、下一步、需要什么才能解锁。**不是成功** |
 | `stop_no_progress` | 连续 2 轮没记下任何证据 | 停下来说明为什么验证不出东西。非终态，可 `/goal resume` |
-| `stop_blocked` | 调了 `goal_block` | 报告卡点 |
+| `stop_terminal` | 已经 complete / blocked（含刚调过 `goal_block`） | 报告已记录的结果 |
 | `stop_paused` | 用户暂停 | 总结后结束 |
-| `stop_terminal` | 已经 complete / blocked | 报告已记录的结果 |
 | `no_goal` | 没有目标 | 结束。不许自己造一个目标 |
 
 `stop_no_progress` 是防打转的：光读代码不产出证据的迭代不算进展。它不是终态，状态仍然是 `active`，用户可以恢复。
@@ -433,18 +434,11 @@ node "$HOME\.kiro\goal-mode\mcp\goal-cli.mjs" list
 | 跨 workspace 隔离 | **可以**。钉死或 agent 声明，两个项目互不可见，且别人的目标一律拒绝执行 |
 | 并发写不丢数据 | **可以**。跨进程文件锁 + 原子 rename，两个窗口同时记证据不会互相覆盖 |
 | 锁死机恢复 | **可以**。超过 30 秒的锁按陈旧接管，进程崩了不会永久卡住 |
-| 同一 workspace 里多个会话/tab | **不隔离**。它们共用同一个目标 |
-| 不同 agent（默认 agent vs goal-runner） | 同上，按 workspace 共用，不按 agent 分 |
+| 同一 workspace 里多个会话/tab | **可以隔离**。hook 注入 `GOAL_SLOT`，模型每次带上 `sessionId`。漏传则落到共享的 `workspace` 槽 |
+| 不同 agent（默认 agent vs goal-runner / engineer） | 按 workspace + session 共用，不按 agent 分 |
 | 状态文件损坏 | 自动隔离到 `.corrupt-<时间戳>` 并重新开始，不会卡住循环 |
 
-同一 workspace 多会话共用一个目标，是本实现和 Codex 最大的差异。Codex 的目标绑在 thread 上，而 MCP server **看不到 chat thread id** —— 工具调用里没有这个信息，协议也没给。所以「一个 workspace 一个目标」是刻意的简化。
-
-实际影响：
-
-- 两个 tab 都在推同一个目标 → 迭代数会被两边一起消耗，证据台账混在一起。锁保证不丢数据，但**语义上是乱的**。
-- 想在一个仓库里并行跑两个目标，目前只能开两个 workspace 文件夹（或者接受它们共享）。
-
-如果这个限制挡住你了，可以做的扩展是给 `goal_set` 加一个 `slot` 名字，一个 workspace 下存多个具名目标，由用户在 `/goal` 里指定。我没做，因为它把「一个持久目标」这个心智模型变复杂了，而且模型很容易记错 slot。需要的话说一声。
+MCP 工具调用里仍然没有 session id，所以隔离是 hook + 模型回传，不是协议级的。装了 `--hook` 且模型听话时，两个 chat tab 各有一份目标；漏传 `sessionId` 会写到共享槽。具名 `slot` 也可以用来在同一 workspace 里并行跑两个目标。
 
 ## 安全上的取舍
 
@@ -484,7 +478,7 @@ npx @vscode/vsce package
 
 | 维度 | Codex | 本包 | 原因 |
 | --- | --- | --- | --- |
-| 作用域 | 一个 thread 一个目标 | 一个 **workspace** 一个目标 | MCP server 看不到 chat thread id。同一 workspace 开两个 chat tab 会共用一个目标 |
+| 作用域 | 一个 thread 一个目标 | 一个 **workspace + session** 一个目标（漏传 `sessionId` 则退回 workspace 共享槽） | MCP 调用本身仍看不到 thread id，靠 hook 注入 |
 | workspace 识别 | 运行时天然知道 thread | 靠环境变量钉死或 agent 声明 | Kiro 不给 MCP server 传 cwd，也不支持 roots。见上文「实测踩到的坑」 |
 | 续跑 | 运行时在 turn 结束后自动再发一轮 | 同一 turn 内由 `goal_next` 的 directive 驱动 | IDE 没有可用的 turn-end 续跑钩子 |
 | 预算 | token 预算 | **迭代次数 + 挂钟时间** | MCP server 看不到 token 用量 |
@@ -504,15 +498,14 @@ packages/goal-mode/
 │  ├─ lib/goal.mjs            契约构建、预算记账、停止条件、directive 模板
 │  ├─ lib/tools.mjs           10 个工具的 schema 和实现
 │  ├─ lib/store.mjs           持久化：workspace 解析、跨进程锁、原子写、损坏隔离
-│  └─ test/run-tests.mjs      37 个用例，零依赖
+│  └─ test/run-tests.mjs      单元测试，零依赖
 ├─ skills/goal/
 │  ├─ SKILL.md                /goal 命令：分发、契约构建、循环规则
 │  └─ reference/
 │     ├─ writing-goals.md     怎么把模糊需求写成可审计的契约
 │     └─ lifecycle.md         状态机、预算、恢复、什么能跨会话存活
 ├─ agents/goal-runner.md      可选自定义 agent
-├─ hooks/goal-continue.json   可选 Stop hook（默认关闭，未实测）
-├─ vscode-extension/          可选只读状态栏
+├─ vscode-extension/          可选只读状态栏（读的是 slot 之前的扁平文件，Focus Mode 里用不到）
 ├─ install.mjs / uninstall.mjs
 └─ package.json               只有 scripts，没有依赖
 ```
@@ -525,15 +518,15 @@ packages/goal-mode/
 
 | 项 | 结果 |
 | --- | --- |
-| `npm test` | 45 单元 + 26 契约，全绿 |
-| `node mcp/test/run-tests.mjs` | 45/45（含 10 workspace 归属/路径归一、5 中断与并发、6 改目标与证据洗白、2 续跑边界） |
-| `node mcp/test/hook-decision-tests.mjs` | 26/26（Stop hook 的 stdout 契约与三种中断策略） |
-| `node mcp/goal-server.mjs --selftest` | 协议协商 2025-06-18，列出 9 个工具 |
+| `npm test` | 单元 + hook 契约 + slot bridge，以当前套件为准 |
+| `node mcp/test/run-tests.mjs` | 单元（含 workspace 归属、中断并发、改目标证据洗白、末轮覆盖优先于预算） |
+| `node mcp/test/hook-decision-tests.mjs` | Stop hook 的 stdout 契约与三种中断策略 |
+| `node mcp/goal-server.mjs --selftest` | 协议协商 2025-06-18，列出 10 个工具 |
 | `node mcp/goal-server.mjs --where` | 正确解析出 workspace 和 state 路径 |
 | 真实 stdio JSON-RPC 端到端 | 17 项检查全过 |
 | `node install.mjs --dry-run` / `uninstall.mjs --dry-run` | 路径解析、mcp.json 备份+合并计划正确 |
 
-端到端那一轮覆盖的是**协议层 + 完整目标生命周期**：`initialize` 握手、`notifications/initialized` 不打断流、`ping`、`tools/list` 返回 9 个、未知方法返回 `-32601`、`goal_set` → `goal_next`（directive 里正确带出 `iteration 1 of 3` 和两条未满足标准）→ `goal_complete` 在零证据和半覆盖时**两次被拒**（`evidence_missing`）→ 补齐证据后 verdict 翻成 `ready_to_complete` → 完成并输出预算报告 → 已完成的目标再调 `goal_next` 返回 `stop_terminal` 不会重启 → 状态正确落盘。
+端到端覆盖的是**协议层 + 完整目标生命周期**：`initialize` 握手、`tools/list` 返回 10 个工具、`goal_set` → `goal_next` → 证据不足时 `goal_complete` 被拒 → 补齐后 `ready_to_complete` → 完成。已完成的目标再调 `goal_next` 返回 `stop_terminal`。
 
 还没验的两项，都依赖真实 Kiro 运行时：
 

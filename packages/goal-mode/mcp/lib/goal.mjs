@@ -321,7 +321,19 @@ function advanceInner(goal, now) {
   goal.iterations += 1;
   goal.updatedAtMs = now;
 
-  // --- budget stop conditions -------------------------------------------------
+  // Coverage beats the budget. The loop is `record evidence → goal_next`; the
+  // call that would say "you're done" is also the one that can trip the cap.
+  const unmet = unmetCriteria(goal);
+  if (unmet.length === 0) {
+    return {
+      verdict: VERDICT.READY_TO_COMPLETE,
+      directive:
+        'Every acceptance criterion has confirmed evidence. Re-read the evidence ledger once to be sure each entry really proves its criterion, then call `goal_complete` with a short report. If any entry does not hold up, record corrected evidence and keep going instead.',
+      goal,
+      unmet,
+    };
+  }
+
   const overTime = goal.timeBudgetSeconds != null && goal.timeUsedSeconds >= goal.timeBudgetSeconds;
   const overIterations = goal.iterations > goal.maxIterations;
   if (overTime || overIterations) {
@@ -338,7 +350,6 @@ function advanceInner(goal, now) {
     };
   }
 
-  // --- no-progress guard ------------------------------------------------------
   // Iteration 1 is the kickoff call, made before any work has happened, so it
   // is exempt. From iteration 2 on, an iteration that records no evidence is
   // counted as spinning.
@@ -357,18 +368,6 @@ function advanceInner(goal, now) {
         `Stopping: ${NO_PROGRESS_LIMIT} consecutive iterations recorded no new evidence, which means the loop is spinning rather than progressing. ` +
         'Do not call goal_next again in this turn. Tell the user what you tried, why no evidence could be produced, and what you need from them. They can resume with `/goal resume`.',
       goal,
-    };
-  }
-
-  // --- ready to complete ------------------------------------------------------
-  const unmet = unmetCriteria(goal);
-  if (unmet.length === 0) {
-    return {
-      verdict: VERDICT.READY_TO_COMPLETE,
-      directive:
-        'Every acceptance criterion has confirmed evidence. Re-read the evidence ledger once to be sure each entry really proves its criterion, then call `goal_complete` with a short report. If any entry does not hold up, record corrected evidence and keep going instead.',
-      goal,
-      unmet,
     };
   }
 

@@ -20,23 +20,29 @@
     "commands": [
       {
         "command": "kiroTaskQueue.add",
-        "title": "Add Task to Queue",
+        "title": "Queue for After Current Turn",
         "category": "Kiro Queue",
         "icon": "$(add)"
       },
       {
+        "command": "kiroTaskQueue.sendNow",
+        "title": "Send to Kiro Now",
+        "category": "Kiro Queue",
+        "icon": "$(rocket)"
+      },
+      {
         "command": "kiroTaskQueue.addNext",
-        "title": "Add Task to Front of Queue",
+        "title": "Queue for After Current Turn (Front of Queue)",
         "category": "Kiro Queue"
       },
       {
         "command": "kiroTaskQueue.addFromSelection",
-        "title": "Queue Editor Selection",
+        "title": "Queue Editor Selection for After Current Turn",
         "category": "Kiro Queue"
       },
       {
         "command": "kiroTaskQueue.addFromClipboard",
-        "title": "Queue Clipboard Contents",
+        "title": "Queue Clipboard Contents for After Current Turn",
         "category": "Kiro Queue"
       },
       {
@@ -47,9 +53,27 @@
       },
       {
         "command": "kiroTaskQueue.runNext",
-        "title": "Run Next Task Now",
+        "title": "Run Next Task Now (May Interrupt)",
         "category": "Kiro Queue",
-        "icon": "$(rocket)"
+        "icon": "$(play)"
+      },
+      {
+        "command": "kiroTaskQueue.explainUnknown",
+        "title": "Explain Why This Delivery Is Unknown",
+        "category": "Kiro Queue",
+        "icon": "$(info)"
+      },
+      {
+        "command": "kiroTaskQueue.retryUnknown",
+        "title": "Retry This Delivery",
+        "category": "Kiro Queue",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "kiroTaskQueue.dismissUnknown",
+        "title": "Dismiss This Delivery",
+        "category": "Kiro Queue",
+        "icon": "$(trash)"
       },
       {
         "command": "kiroTaskQueue.pause",
@@ -122,6 +146,11 @@
         "mac": "cmd+alt+q"
       },
       {
+        "command": "kiroTaskQueue.sendNow",
+        "key": "ctrl+alt+enter",
+        "mac": "cmd+alt+enter"
+      },
+      {
         "command": "kiroTaskQueue.show",
         "key": "ctrl+alt+shift+q",
         "mac": "cmd+alt+shift+q"
@@ -139,7 +168,7 @@
     "viewsWelcome": [
       {
         "view": "kiroTaskQueue.views.queue",
-        "contents": "Queue prompts instead of interrupting the running task.\n\n[$(add) Add Task to Queue](command:kiroTaskQueue.add)"
+        "contents": "Queue prompts instead of interrupting the running task.\n\n[$(add) Queue for After Current Turn](command:kiroTaskQueue.add)  [$(rocket) Send to Kiro Now](command:kiroTaskQueue.sendNow)"
       }
     ],
     "menus": {
@@ -159,6 +188,18 @@
         {
           "command": "kiroTaskQueue.editTask",
           "when": "false"
+        },
+        {
+          "command": "kiroTaskQueue.explainUnknown",
+          "when": "false"
+        },
+        {
+          "command": "kiroTaskQueue.retryUnknown",
+          "when": "false"
+        },
+        {
+          "command": "kiroTaskQueue.dismissUnknown",
+          "when": "false"
         }
       ],
       "view/title": [
@@ -168,19 +209,24 @@
           "group": "navigation@1"
         },
         {
-          "command": "kiroTaskQueue.runNext",
+          "command": "kiroTaskQueue.sendNow",
           "when": "view == kiroTaskQueue.views.queue",
           "group": "navigation@2"
         },
         {
+          "command": "kiroTaskQueue.runNext",
+          "when": "view == kiroTaskQueue.views.queue",
+          "group": "navigation@3"
+        },
+        {
           "command": "kiroTaskQueue.pause",
           "when": "view == kiroTaskQueue.views.queue && !kiroTaskQueue.paused",
-          "group": "navigation@3"
+          "group": "navigation@4"
         },
         {
           "command": "kiroTaskQueue.resume",
           "when": "view == kiroTaskQueue.views.queue && kiroTaskQueue.paused",
-          "group": "navigation@3"
+          "group": "navigation@4"
         },
         {
           "command": "kiroTaskQueue.clear",
@@ -225,8 +271,28 @@
           "group": "1_task@1"
         },
         {
+          "command": "kiroTaskQueue.explainUnknown",
+          "when": "view == kiroTaskQueue.views.queue && viewItem == queueUnknown",
+          "group": "1_task@1"
+        },
+        {
+          "command": "kiroTaskQueue.retryUnknown",
+          "when": "view == kiroTaskQueue.views.queue && viewItem == queueUnknown",
+          "group": "1_task@2"
+        },
+        {
+          "command": "kiroTaskQueue.dismissUnknown",
+          "when": "view == kiroTaskQueue.views.queue && viewItem == queueUnknown",
+          "group": "1_task@3"
+        },
+        {
           "command": "kiroTaskQueue.removeTask",
-          "when": "view == kiroTaskQueue.views.queue && viewItem == queueActive",
+          "when": "view == kiroTaskQueue.views.queue && viewItem == queueAwaiting",
+          "group": "1_task@1"
+        },
+        {
+          "command": "kiroTaskQueue.removeTask",
+          "when": "view == kiroTaskQueue.views.queue && viewItem == queueRunning",
           "group": "1_task@1"
         }
       ],
@@ -296,6 +362,12 @@
           "default": 120,
           "minimum": 10,
           "description": "If a task was handed off but never confirmed within this many seconds (window closed mid-flight), put it back in the queue."
+        },
+        "kiroTaskQueue.awaitingStartSeconds": {
+          "type": "number",
+          "default": 120,
+          "minimum": 10,
+          "description": "How long a submitted task may wait for its own prompt to start before it is marked 'needs attention' (the delivery outcome is unknown, and it is never sent again automatically)."
         },
         "kiroTaskQueue.pollSeconds": {
           "type": "number",

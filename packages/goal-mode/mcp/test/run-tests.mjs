@@ -190,6 +190,19 @@ test('the iteration cap turns the goal budget_limited and refuses completion', (
   assert.equal(call('goal_get').goal.status, STATUS.BUDGET_LIMITED);
 });
 
+test('full coverage on the last budget tick is ready_to_complete, not stop_budget', () => {
+  reset();
+  call('goal_set', { objective: 'A', acceptanceCriteria: [{ text: 'x' }], maxIterations: 1 });
+  assert.equal(call('goal_next').verdict, VERDICT.CONTINUE);
+  call('goal_record_evidence', { criterionId: 'AC1', status: 'confirmed', surface: 'npm test -> exit 0' });
+  const ready = call('goal_next');
+  assert.equal(ready.verdict, VERDICT.READY_TO_COMPLETE);
+  assert.equal(call('goal_get').goal.status, STATUS.ACTIVE);
+  const done = call('goal_complete', { report: 'proven on the last tick' });
+  assert.equal(done.ok, true);
+  assert.equal(done.goal.status, STATUS.COMPLETE);
+});
+
 test('the no-progress guard stops a loop that records no evidence', () => {
   reset();
   call('goal_set', { objective: 'A', acceptanceCriteria: [{ text: 'x' }], maxIterations: 50 });

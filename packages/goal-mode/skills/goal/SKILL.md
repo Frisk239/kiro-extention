@@ -9,7 +9,7 @@ A goal is not a bigger prompt. It is a **completion contract**: an outcome, the 
 
 The contract lives in the `goalmode` MCP server, not in your context. That is deliberate — it survives compaction, and it is the thing that decides completion, not your confidence.
 
-> Tools: `goal_set`, `goal_get`, `goal_next`, `goal_record_evidence`, `goal_complete`, `goal_block`, `goal_pause`, `goal_resume`, `goal_clear`.
+> Tools: `goal_set`, `goal_amend`, `goal_get`, `goal_next`, `goal_record_evidence`, `goal_complete`, `goal_block`, `goal_pause`, `goal_resume`, `goal_clear`.
 > Kiro may display them namespaced under the MCP server (for example `mcp_goalmode_goal_next`). If none of them exist, stop and tell the user the `goalmode` MCP server is not connected — do not simulate the loop by hand.
 
 ## Always pass workspaceRoot and sessionId
@@ -95,7 +95,7 @@ goal_next  ──▶  verdict "continue"  ──▶  act  ──▶  verify  ─
 
 Rules, in order of importance:
 
-1. **`goal_next` decides, you do not.** While the verdict is `continue`, keep working **in the same turn**. Only end the turn on `ready_to_complete` (after completing), `stop_budget`, `stop_blocked`, `stop_paused`, `stop_no_progress` or `stop_terminal`. Follow the `directive` it returns — it carries the current iteration, the unmet criteria and the next steps.
+1. **`goal_next` decides, you do not.** While the verdict is `continue`, keep working **in the same turn**. Only end the turn on `ready_to_complete` (after completing), `stop_budget`, `stop_paused`, `stop_no_progress` or `stop_terminal`. Follow the `directive` it returns — it carries the current iteration, the unmet criteria and the next steps.
 2. **Run verifications with your own shell tool**, not through the goal server. That keeps every command inside Kiro's trust and permission rules, where the user can see and approve it. The goal server never executes anything.
 3. **Record evidence every iteration, including failures.** `goal_record_evidence` wants the concrete surface: the command, its exit code, the key output lines, or the artifact path. Not "tests look fine". Two consecutive iterations with no recorded evidence stop the loop as spinning.
 4. **Be honest about evidence strength.** `confirmed` is the only status that retires a criterion. Use `approximate` when it is close but not exact, `support_only` for indirect support, `failed` when the check ran and did not pass, `blocked` when it could not run. Never label something `confirmed` to move the loop along — `goal_complete` is the one place overclaiming would go unnoticed by the tooling, and it is the one place it matters most.

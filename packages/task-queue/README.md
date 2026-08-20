@@ -61,16 +61,34 @@ The hooks are per workspace; the CLI, skill and extension are installed once.
 
 | | |
 | --- | --- |
-| `Ctrl+Alt+Q` | add a task |
+| `Ctrl+Alt+Q` | queue a task — it runs after the current turn ends |
+| `Ctrl+Alt+Enter` | send a prompt to Kiro **now**; if a turn is running it is interrupted (you are warned first) |
 | `Ctrl+Alt+Shift+Q` | open the queue manager |
 | status bar | pending count, hover for the list, click to manage |
-| Task Queue view | reorder, edit, remove, run next, pause |
+| Task Queue view | sections for waiting / waiting to start / running / needs attention / recent |
 | right-click in an editor | queue the current selection |
 | `/queue …` in chat | split one request into several tasks (see the caveat) |
 
 Adding a task while Kiro is busy is safe: it takes a file lock, writes JSON, and
 repaints the status bar. It issues no Kiro command at all — there is a test that
 asserts exactly that.
+
+### Two ways to send
+
+- **Queue for After Current Turn** (default): persisted immediately, submitted
+  only when the current turn ends. Never touches a running turn.
+- **Send to Kiro Now**: explicit and risky. Creates the same kind of persisted
+  task, then dispatches it at once. If Kiro is mid-turn you get a modal warning
+  that the running task will be interrupted, and must confirm. If the send
+  fails or its outcome is unknowable, the task is **never lost and never
+  silently resent** — it lands in "needs attention" where you can retry or
+  dismiss it.
+
+A task whose delivery outcome cannot be known (extension died mid-send, the
+prompt's start was never observed, a Stop arrived before the start) becomes
+`delivery_unknown` and shows under **Needs attention** with the reason. It is
+never sent again automatically; retry it explicitly from the view, or with
+`queue-cli retry <id>` / `dismiss <id>`.
 
 ### The chat caveat
 
@@ -154,6 +172,12 @@ without uninstalling anything.
 
 ## When nothing is being dispatched
 
+Start with the doctor, which checks all of the below in one pass:
+
+```
+node ~/.kiro/task-queue/cli/queue-cli.mjs doctor
+```
+
 1. `node ~/.kiro/task-queue/cli/queue-cli.mjs status --json`
 2. `paused: true` → resume from the view or `queue-cli resume`.
 3. `busy: true` and stuck → a Stop hook never fired, usually because Kiro was
@@ -163,14 +187,17 @@ without uninstalling anything.
    this once per project on startup.
 5. No Task Queue view → the extension is not loaded. Reload the window; check the
    Extensions view for `local.kiro-task-queue`.
+6. A task sits under **Needs attention** → its delivery outcome is unknowable
+   (see above). It never resends itself; retry or dismiss it.
 
-The **Kiro Task Queue** output channel logs every promotion, claim and dispatch.
+The **Kiro Task Queue** output channel logs every promotion, claim, dispatch and
+unknown outcome.
 
 ## Verifying
 
 ```
 node test/check-syntax.mjs     # node --check every file
-node test/run-tests.mjs        # 188 assertions, no Kiro required
+node test/run-tests.mjs        # 341 assertions, no Kiro required
 ```
 
 The suite covers the queue engine and store, the CLI driven by the exact stdin
@@ -183,6 +210,13 @@ actually running. It does check that `kiroAgent.focusChatInput` and
 `kiroAgent.sessions.sendPrompt` exist in the installed Kiro bundle, and that the
 chat webview listens for `onFocusChatInput`. The end-to-end behaviour needs one
 manual run.
+
+## Verified against
+
+The hook payloads, exit-code semantics and event order this pack depends on are
+recorded in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) — verified against
+**Kiro 1.0.242** (Windows, 2026-08-07). That document also lists what is still
+unverified and must be re-checked after a Kiro upgrade.
 
 ### Manual smoke test
 
@@ -210,7 +244,12 @@ Queued tasks are kept. Add `--state` to delete them too.
   which window submits is whichever gets there first.
 - **A "task" is one turn, not one goal.** A task is marked done when the turn
   carrying it ends, whether or not the agent finished the job. Same granularity
-  as the underlying event.
+  as the underlying event. A task only becomes "running" after Kiro reports its
+  own prompt starting (session + prompt fingerprint match), so a stale Stop from
+  an interrupted turn cannot complete a freshly submitted task.
+- **Delivery outcomes are conservative.** When the outcome of a send cannot be
+  known, the task goes to `delivery_unknown` ("needs attention") and is never
+  resent automatically — duplicate prompts are worse than a manual retry.
 - **No dependencies between tasks.** Strictly FIFO. If task B needs task A to
   have succeeded, say so in B's text.
 - **Chat `Enter` is unchanged.** Submitting mid-turn from the chat box still

@@ -1,90 +1,58 @@
-# kiro-extension
+# Kiro Extension
 
-Four independent add-ons for the [Kiro](https://kiro.dev) IDE, built by reading
-what Kiro actually does rather than what its docs describe. Each package installs
-on its own; nothing here patches Kiro itself.
+为 [Kiro](https://kiro.dev) IDE 构建的本地扩展集合。这里的目标不是修改 Kiro 安装包，而是在它现有的扩展面之上补足持续目标、消息调度和辅助会话等工作流能力。
 
-All of it is verified against **Kiro 1.0.428 / Windows / Node 24** unless a
-package says otherwise.
+当前以 Windows、Node.js 18+ 为开发基线；已有实现主要根据 Kiro 1.0.428 的实际行为验证。Kiro 的未声明内部命令和本地会话文件格式都可能随版本变化，升级 Kiro 后应重新做集成验证。
 
-## The packages
+## 当前重点
 
-| Package | What it does | State |
+项目当前优先完善 Kiro 内嵌功能：
+
+| 包 | 定位 | 当前状态 |
 | --- | --- | --- |
-| [`goal-mode`](packages/goal-mode) | A Codex-style `/goal`: one persistent objective with a completion contract, an evidence ledger and a budget. Completion is refused until every acceptance criterion has confirmed evidence. | Working, installed, 47 unit + 26 contract tests |
-| [`task-queue`](packages/task-queue) | Queue prompts instead of interrupting the running turn. Each queued task is submitted when the previous turn ends. | Working, has a `.vsix` |
-| [`side-session`](packages/side-session) | A side session that inherits the main conversation's context the moment it opens, and is destroyed on close. | Feasibility proven, see [FINDINGS.md](packages/side-session/docs/FINDINGS.md) |
-| [`usage-dashboard`](packages/usage-dashboard) | A standalone local dashboard for model speed, credit consumption and cost-efficiency, built from Kiro's own session and log files. Does not touch Kiro's UI. | Working, runs as its own server |
+| [goal-mode](packages/goal-mode/README.md) | 持久化、带证据与预算的目标模式 | 已可用，作为质量基线 |
+| [task-queue](packages/task-queue/README.md) | 不打断当前工作的消息队列 | 已有可用实现，持续打磨交互与可靠性 |
+| [side-conversation](packages/side-conversation/README.md) | Focus Mode 浮窗辅助会话，创建时冻结主会话快照 | 已重写，可安装；Focus Mode 浮窗需人工 smoke |
+| [usage-dashboard](packages/usage-dashboard/README.md) | 本地 Kiro 使用数据分析 | 暂停，不在当前开发主线 |
 
-Each package has its own README, its own `install.mjs`, and its own tests. Read
-the package README before installing it.
+## 文档导航
 
-## Install
+- [文档首页](docs/README.md)：从这里了解每份文档的用途。
+- [架构概览](docs/architecture.md)：各包如何接入 Kiro、数据如何流动。
+- [Kiro 集成边界](docs/kiro-integration.md)：受支持接口、私有接口和升级风险。
+- [开发与验证](docs/development.md)：本地开发、测试和人工 smoke test。
+- [产品路线图](docs/roadmap.md)：当前优先级、交付边界与验收方向。
 
-Node 18+ (24 recommended). None of the packages need a build step or npm
-dependencies.
+## 快速开始
 
-```bash
-git clone https://github.com/Frisk239/kiro-extention.git
-cd kiro-extention/packages/<package>
-node install.mjs --dry-run   # every installer shows its changes first
-node install.mjs
-```
+仓库不依赖第三方 npm 包，先确认 Node.js 18 或更高版本可用：
 
-Installers write to `~/.kiro/` and, where a package needs per-project wiring, to
-that project's `.kiro/`. They back up any file they modify.
+~~~
+npm run test:goal-mode
+npm run test:task-queue
+~~~
 
-## What we learned about Kiro
+安装前始终先运行对应包的 dry-run：
 
-These four packages exist because Kiro's extension surface is narrower than a
-plugin author would like, and its documentation is wrong in places that matter.
-The findings are shared property; each is recorded where it is used.
+~~~
+cd packages/goal-mode
+node install.mjs --dry-run
 
-- **MCP tool calls carry no session or workspace identity.** Kiro starts MCP
-  servers with no working directory, so a server inherits Kiro's install
-  directory for every window. Getting a workspace requires pinning it in that
-  workspace's `mcp.json` or having the agent pass it. Kiro's MCP client does not
-  implement the `roots` capability, and `mcp.json` does not substitute
-  `${workspaceFolder}`. → [goal-mode README](packages/goal-mode/README.md)
-- **`Stop` hooks can request continuation, contrary to the docs.** For a
-  `command` action: exit 0 with `{"decision":"block","reason":"..."}` on stdout,
-  or exit 1 with the reason on stderr, makes Kiro inject a message and restart
-  the turn. There is no recursion guard anywhere in that path, so the bound has
-  to come from the hook. → [goal-mode README](packages/goal-mode/README.md)
-- **`SessionStart` and `UserPromptSubmit` hook stdout reaches the model.** At
-  exit 0 those two triggers forward stdout into the agent's context, wrapped in
-  `<HOOK_INSTRUCTION>`. Every other trigger discards it. This is the only
-  documented-by-code channel from a shell script into the conversation.
-- **Hook payloads carry `session_id` and `cwd`** on stdin as JSON, and session
-  ids are durable: sessions persist under
-  `~/.kiro/sessions/<workspaceHash>/sess_<uuid>/`, with `messages.jsonl` appended
-  live. → [side-session FINDINGS.md](packages/side-session/docs/FINDINGS.md)
-- **kiro-agent registers around 50 commands that are not declared in its
-  `package.json`,** several of which amount to a session-orchestration API. An
-  extension can submit a prompt with
-  `kiroAgent.focusChatInput({ prompt, submit: true })`. Undeclared means
-  unsupported: it can change without notice, so treat it as a private API.
-  → [task-queue README](packages/task-queue/README.md),
-  [side-session FINDINGS.md](packages/side-session/docs/FINDINGS.md)
+cd ../task-queue
+node install.mjs --dry-run
+~~~
 
-## Development
+完整安装和卸载方式见各包 README。usage-dashboard 已暂停。
 
-```bash
-npm test           # runs every package's tests
-```
+## 仓库约定
 
-No dependencies to install. Each package can also be tested on its own:
+- 每个包独立维护自己的实现、安装入口和测试边界。
+- 不直接补丁 Kiro 的安装文件或 WebView bundle。
+- 涉及 Kiro 内部命令或本地会话格式的实现，必须记录验证版本与人工验证结果。
+- 任何可能写入或删除 Kiro 会话数据的代码都要以明确归属、路径校验和可恢复操作为前提。
 
-```bash
-cd packages/goal-mode && npm test
-```
+更多贡献约定请见 [开发与验证](docs/development.md)。
 
-## A caution about where you clone this
+## 许可证
 
-If you keep the clone inside Kiro's own installation directory, a Kiro update can
-remove it. Committing and pushing protects the history; uncommitted work is on
-its own.
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+MIT，见 [LICENSE](LICENSE)。

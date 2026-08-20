@@ -17,7 +17,7 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 
-const STATE_VERSION = 1;
+const STATE_VERSION = 2;
 const LOCK_STALE_MS = 10_000;
 const LOCK_TIMEOUT_MS = 5_000;
 
@@ -120,6 +120,7 @@ function normaliseState(raw, workspaceRoot) {
   const base = emptyState(workspaceRoot);
   if (!raw || typeof raw !== 'object') return base;
   const state = { ...base, ...raw };
+  const rawVersion = Number.isFinite(raw.version) ? raw.version : 1;
   state.version = STATE_VERSION;
   state.workspaceRoot = raw.workspaceRoot || workspaceRoot || null;
   state.seq = Number.isFinite(raw.seq) ? raw.seq : 0;
@@ -128,6 +129,12 @@ function normaliseState(raw, workspaceRoot) {
   state.agent.busy = state.agent.busy === true;
   state.tasks = Array.isArray(raw.tasks) ? raw.tasks.filter((t) => t && typeof t === 'object') : [];
   state.dispatch = raw.dispatch && typeof raw.dispatch === 'object' ? raw.dispatch : null;
+  if (rawVersion < 2) {
+    // Version 1 -> 2. The migration lives in the queue module (it owns the
+    // state semantics); lazy require keeps store.js self-contained otherwise.
+    const { migrateV1ToV2 } = require('./queue.js');
+    migrateV1ToV2(state);
+  }
   return state;
 }
 

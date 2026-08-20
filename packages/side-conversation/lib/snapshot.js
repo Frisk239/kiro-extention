@@ -243,7 +243,7 @@ function sleep(ms) {
  * Destroy an aux session: its snapshot, and (unless told otherwise) the Kiro
  * session directory it created. Never touches the main session.
  */
-function destroySnapshot({ home, root, auxSessionId, removeKiroSession = true }) {
+function destroySnapshot({ home, root, auxSessionId, removeKiroSession = false }) {
   const entry = getEntry(home, auxSessionId);
   const result = {
     auxSessionId,
@@ -295,14 +295,17 @@ function destroySnapshot({ home, root, auxSessionId, removeKiroSession = true })
  * Destroy aux sessions that are no longer open as a Kiro session tab.
  * `openSessionIds` comes from kiro-agent's `sessionPanels.entries`.
  */
-function reapOrphans({ home, root, openSessionIds, removeKiroSession = true }) {
-  const open = new Set(openSessionIds || []);
+function reapOrphans({ home, root, openSessionIds, removeKiroSession = false }) {
+  if (!Array.isArray(openSessionIds)) {
+    return { refused: 'openSessionIds must be a successful array; missing list is not "everything closed"', reaped: [] };
+  }
+  const open = new Set(openSessionIds);
   const reaped = [];
   for (const entry of liveEntries(home, root)) {
     if (open.has(entry.auxSessionId)) continue;
     reaped.push(destroySnapshot({ home, root, auxSessionId: entry.auxSessionId, removeKiroSession }));
   }
-  return reaped;
+  return { refused: null, reaped };
 }
 
 function loadManifest(home, auxSessionId) {

@@ -1,0 +1,11 @@
+{
+  "name": "kiro-side-conversation",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Floating side conversation for Kiro Agent Focus Mode: frozen snapshot of the main session, then independent.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node test/run-tests.mjs",
+    "install:pack": "node install.mjs"
+  }
+}

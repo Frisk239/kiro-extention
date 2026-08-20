@@ -42,14 +42,35 @@ Always run it from the workspace root so it resolves the right queue. Check with
 | Add to the front | `node <cli> add --front "urgent thing"` |
 | Show the queue | `node <cli> list` |
 | Machine-readable | `node <cli> status --json` |
+| Diagnose why it is stuck | `node <cli> doctor` |
 | Remove one | `node <cli> remove <id>` |
 | Cancel all pending | `node <cli> clear` |
 | Stop auto-advancing | `node <cli> pause` |
 | Start again | `node <cli> resume` |
+| Retry a "needs attention" task | `node <cli> retry <id>` |
+| Dismiss a "needs attention" task | `node <cli> dismiss <id>` |
 | Where does state live | `node <cli> where` |
 
 `add` prints a short id; `list` shows the last six characters, which is what
-`remove` accepts.
+`remove`/`retry`/`dismiss` accept.
+
+## Task states
+
+A task passes through states you may see in `status --json`, the tree view or
+the tooltips:
+
+| State | Meaning | What to do |
+| --- | --- | --- |
+| `pending` | queued, waiting for its turn | nothing |
+| `dispatching` | an extension window is submitting it right now | nothing |
+| `awaiting_start` | submitted to Kiro, waiting for its prompt to actually start | nothing (auto-times out to `delivery_unknown`) |
+| `running` | its turn is in flight | nothing |
+| `done` | the matching turn ended | nothing |
+| `cancelled` / `failed` | removed, or an explicit no-retry failure | nothing |
+| `delivery_unknown` | the prompt may or may not have reached Kiro (crash, lost hook, timeout). **It is never sent again automatically.** | `retry <id>` or `dismiss <id>`, or explain it in the Task Queue view |
+
+The queue is **one per workspace**, shared by every chat tab in it. Tasks are
+not tied to a single conversation — write each one to stand alone.
 
 ## Splitting a request
 
@@ -87,7 +108,13 @@ and executing are different requests.
 
 ## When the queue looks stuck
 
-Nothing is being dispatched. Check in this order:
+Run the doctor first — it checks everything below in one go:
+
+```
+node <cli> doctor
+```
+
+Then, in order:
 
 1. `node <cli> status --json` — is `paused` true? Is `busy` stuck at true?
 2. `busy` stuck true means a Stop hook did not fire (Kiro was killed mid-turn).
@@ -95,8 +122,11 @@ Nothing is being dispatched. Check in this order:
    `node <cli> next --force`.
 3. No hooks installed → the queue can never learn a turn ended. Confirm
    `.kiro/hooks/task-queue.json` exists in the workspace and is enabled in the
-   Agent Hooks view.
+   Agent Hooks view. `doctor` prints the exact fix command.
 4. The extension is not loaded → nothing can submit. Check for the Task Queue
    view in the Kiro panel.
+5. A task sits in `delivery_unknown` → its delivery outcome is unknowable and
+   it is never resent automatically. Tell the user why (the tooltip or
+   `status --json` has the reason) and let them choose retry or dismiss.
 
 Report which of these it was rather than guessing.

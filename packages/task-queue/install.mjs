@@ -271,6 +271,7 @@ Verify without Kiro:
   node "${path.join(HERE, 'test', 'run-tests.mjs')}"
   node "${cliPath}" where
   node "${cliPath}" status
+  node "${cliPath}" doctor      # explains why the queue is not advancing
 ${hookFile ? `\nHooks installed at:\n  ${hookFile}\nThey show up in the Agent Hooks view; disable them there to switch the queue off.\n` : ''}
 Queue state lives outside your repos, at:
   ${path.join(HOME_KIRO, 'queues')}

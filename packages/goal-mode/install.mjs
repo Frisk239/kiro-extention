@@ -5,7 +5,7 @@
  *   node install.mjs                 # install skill + MCP server + agent
  *   node install.mjs --dry-run       # show every change without touching disk
  *   node install.mjs --no-agent      # skip the goal-runner custom agent
- *   node install.mjs --hook <path>   # also drop the (disabled) Stop hook into a workspace
+ *   node install.mjs --hook <path>   # enable Stop / SessionStart / UserPromptSubmit hooks in a workspace
  *   node install.mjs --pin <path>    # pin a workspace so isolation is automatic there
  *   node install.mjs --force         # overwrite an existing install
  *

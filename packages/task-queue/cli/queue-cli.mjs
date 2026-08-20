@@ -14,11 +14,17 @@
  *   queue-cli.mjs on-prompt-submit     < UserPromptSubmit payload on stdin
  *   queue-cli.mjs on-stop              < Stop payload on stdin
  *   queue-cli.mjs on-session-start     < SessionStart payload on stdin
+ *   Add --trace <file> to any hook command to append the raw payload (prompt
+ *   truncated) as JSONL -- used by the compatibility work to record what a real
+ *   Kiro really sends.
  *
  * Usage (humans):
  *   queue-cli.mjs add "fix the flaky test"   [--front]
  *   queue-cli.mjs list [--json]
  *   queue-cli.mjs status [--brief] [--json]
+ *   queue-cli.mjs doctor                     diagnose why the queue is stuck
+ *   queue-cli.mjs retry <taskId>             resend a delivery_unknown task
+ *   queue-cli.mjs dismiss <taskId>           cancel a delivery_unknown task
  *   queue-cli.mjs remove <taskId>
  *   queue-cli.mjs clear | pause | resume | next
  *   queue-cli.mjs where
@@ -26,6 +32,8 @@
  */
 
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const store = require('../core/store.js');
@@ -38,6 +46,21 @@ const optValue = (name) => {
   const i = argv.indexOf(name);
   return i === -1 ? null : argv[i + 1] ?? null;
 };
+
+/**
+ * TQ-0 observation aid: `--trace <file>` makes a hook command append one JSONL
+ * line about the raw payload Kiro delivered, so the payload shape and the event
+ * order can be recorded from a real Kiro without changing any queue behaviour.
+ * The prompt is truncated: the shape is the point, and prompts can be private.
+ * A trace write must never break the hook, so all failures are swallowed.
+ */
+function appendTrace(traceFile, entry) {
+  try {
+    fs.appendFileSync(traceFile, `${JSON.stringify(entry)}\n`, 'utf8');
+  } catch {
+    /* observation must never fail a hook */
+  }
+}
 
 /** Read a hook payload from stdin. Never hangs: no stdin means no payload. */
 function readStdin(timeoutMs = 3000) {
@@ -113,6 +136,24 @@ async function main() {
   const target = targetFor(payload);
   const now = Date.now();
 
+  if (needsStdin) {
+    const traceFile = optValue('--trace');
+    if (traceFile) {
+      appendTrace(traceFile, {
+        at: new Date(now).toISOString(),
+        command,
+        session_id: payload.session_id ?? null,
+        hook_event_name: payload.hook_event_name ?? null,
+        cwd: payload.cwd ?? null,
+        user_decision: payload.user_decision ?? null,
+        has_prompt: typeof payload.prompt === 'string',
+        prompt_preview:
+          typeof payload.prompt === 'string' ? payload.prompt.slice(0, 200) : null,
+        raw_keys: Object.keys(payload).sort(),
+      });
+    }
+  }
+
   switch (command) {
     case 'where': {
       console.log(`workspaceRoot : ${target.workspaceRoot}`);
@@ -137,6 +178,7 @@ async function main() {
     case 'on-stop': {
       const { state, result } = store.update(target, (s) => {
         queue.reapStaleDispatch(s, { at: now, staleMs: 120_000 });
+        queue.reapAwaitingStart(s, { at: now, timeoutMs: 120_000 });
         return queue.markTurnEnded(s, {
           sessionId: payload.session_id || null,
           userDecision: payload.user_decision,
@@ -147,6 +189,7 @@ async function main() {
         console.log(JSON.stringify({
           completed: result.completed?.map((t) => t.id) ?? [],
           recovered: result.recovered?.map((t) => t.id) ?? [],
+          unknown: result.unknown?.map((t) => t.id) ?? [],
           promoted: result.promotion?.ok ? result.promotion.task.id : null,
           promotionReason: result.promotion?.ok ? 'promoted' : result.promotion?.reason,
           pending: queue.pendingTasks(state).length,
@@ -232,16 +275,180 @@ async function main() {
     case 'status': {
       const state = store.readState(target.statePath, target.workspaceRoot);
       if (has('--json')) {
-        console.log(JSON.stringify({ ...queue.stats(state), statePath: target.statePath, tasks: state.tasks }, null, 2));
+        const s = queue.stats(state);
+        const awaiting = state.tasks.filter((t) => t.status === 'awaiting_start');
+        const unknown = state.tasks.filter((t) => t.status === 'delivery_unknown');
+        console.log(JSON.stringify({
+          version: state.version,
+          // v1-compatible top-level fields (counts.pending etc. below).
+          pending: s.pending,
+          paused: s.paused,
+          busy: s.busy,
+          hasDispatch: s.hasDispatch,
+          active: s.active
+            ? {
+                id: s.active.id,
+                status: s.active.status,
+                label: s.active.label,
+                intent: s.active.attempt?.intent ?? null,
+                attemptId: s.active.attempt?.id ?? null,
+                sessionId: s.active.attempt?.sessionId ?? null,
+                submittedWhileBusy: s.active.attempt?.submittedWhileBusy ?? null,
+                submittedAt: s.active.attempt?.submitResolvedAt ?? null,
+                startObservedAt: s.active.attempt?.startObservedAt ?? null,
+                lastError: s.active.attempt?.lastError ?? null,
+              }
+            : null,
+          scope: {
+            workspaceRoot: target.workspaceRoot,
+            statePath: target.statePath,
+            shared: true,
+            note: 'one queue per workspace, shared by every chat tab',
+          },
+          agent: {
+            busy: s.busy,
+            sessionId: state.agent.sessionId,
+            lastPromptAt: state.agent.lastPromptAt,
+            lastStopAt: state.agent.lastStopAt,
+          },
+          counts: s.counts,
+          dispatch: state.dispatch
+            ? {
+                taskId: state.dispatch.taskId,
+                attemptId: state.dispatch.attemptId,
+                claimedBy: state.dispatch.claimedBy,
+                claimedAt: state.dispatch.claimedAt,
+                requestedAt: state.dispatch.requestedAt,
+              }
+            : null,
+          awaiting_start: awaiting.map((t) => ({
+            id: t.id,
+            label: t.label,
+            submittedAt: t.attempt?.submitResolvedAt ?? null,
+          })),
+          delivery_unknown: unknown.map((t) => ({
+            id: t.id,
+            label: t.label,
+            reason: t.attempt?.unknownReason ?? null,
+            suggested: [`retry ${t.id}`, `dismiss ${t.id}`],
+          })),
+          tasks: state.tasks,
+        }, null, 2));
       } else {
         console.log(renderStatus(state, { brief: has('--brief') }));
       }
       return 0;
     }
 
+    case 'doctor': {
+      const problems = [];
+      const notes = [];
+      notes.push(`scope      : ${target.workspaceRoot}`);
+      notes.push(`state file : ${target.statePath}`);
+      if (fs.existsSync(target.statePath)) {
+        try {
+          JSON.parse(fs.readFileSync(target.statePath, 'utf8'));
+          notes.push('state file : readable');
+        } catch {
+          problems.push('state file exists but is not readable JSON. The queue will start over empty; the file was NOT deleted.');
+        }
+      } else {
+        notes.push('state file : none yet (nothing has queued here)');
+      }
+
+      const state = store.readState(target.statePath, target.workspaceRoot);
+      notes.push(`state v${state.version}, ${state.tasks.length} task(s) on record`);
+
+      const s = queue.stats(state);
+      if (s.busy && !s.active) {
+        problems.push(
+          'agent is marked busy but no queue task is active — a Stop hook probably never fired (Kiro was killed mid-turn?).\n' +
+          '  Fix: run the "Kiro Queue: Force Agent State to Idle" command, or just wait for the next turn to end.',
+        );
+      }
+      const unknown = state.tasks.filter((t) => t.status === 'delivery_unknown');
+      for (const t of unknown) {
+        problems.push(`delivery outcome unknown for "${t.label}" (${t.attempt?.unknownReason ?? 'no reason'}).\n  It is never resent automatically. Retry it:  queue-cli.mjs retry ${t.id}   or dismiss it:  queue-cli.mjs dismiss ${t.id}`);
+      }
+      const awaiting = state.tasks.filter((t) => t.status === 'awaiting_start');
+      if (awaiting.length) {
+        notes.push(`${awaiting.length} task(s) submitted and waiting for their prompt to start; they move to "needs attention" after ${Math.round((Number(process.env.KIRO_QUEUE_AWAIT_MS) || 120000) / 1000)}s.`);
+      }
+      const staleLock = `${target.statePath}.lock`;
+      if (fs.existsSync(staleLock)) {
+        notes.push(`lock dir present: ${staleLock} (auto-broken after ${store.LOCK_STALE_MS}ms if stale)`);
+      }
+
+      // Are the turn-boundary hooks wired for this workspace?
+      const hookFile = path.join(target.workspaceRoot, '.kiro', 'hooks', 'task-queue.json');
+      let hooks = new Set();
+      try {
+        const parsed = JSON.parse(fs.readFileSync(hookFile, 'utf8'));
+        hooks = new Set((parsed.hooks || []).filter((h) => h.enabled !== false).map((h) => h.trigger));
+      } catch {
+        hooks = new Set();
+      }
+      if (hooks.has('Stop') && hooks.has('UserPromptSubmit')) {
+        notes.push(`hooks      : wired (${hookFile})`);
+      } else if (hooks.size === 0) {
+        problems.push(`no task-queue hooks in this workspace (${hookFile}).\n  Without UserPromptSubmit+Stop hooks the queue can never advance. Fix: node install.mjs --hook "${target.workspaceRoot}"`);
+      } else {
+        problems.push(`hooks are partially wired (missing ${['Stop', 'UserPromptSubmit'].filter((t) => !hooks.has(t)).join(', ')}). Re-run: node install.mjs --hook "${target.workspaceRoot}"`);
+      }
+
+      console.log(notes.join('\n'));
+      if (problems.length) {
+        console.log(`\n${problems.length} problem(s):\n`);
+        problems.forEach((p, i) => console.log(`  ${i + 1}. ${p}\n`));
+        return 1;
+      }
+      console.log('\nNo problems found.');
+      return 0;
+    }
+
+    case 'retry': {
+      const positional = argv.filter((a) => !a.startsWith('-'));
+      const wanted = positional[1];
+      if (!wanted) {
+        console.error('retry: pass a task id.');
+        return 1;
+      }
+      const { result } = store.update(target, (s) => {
+        const match = s.tasks.find((t) => t.id === wanted || t.id.endsWith(wanted));
+        if (!match) return { ok: false, reason: 'not_found', skipWrite: true };
+        return queue.retryDeliveryUnknown(s, { taskId: match.id, at: now });
+      });
+      if (!result.ok) {
+        console.error(`retry: ${result.reason}`);
+        return 1;
+      }
+      console.log(`retried ${short(result.task.id)} — it goes next time the queue advances`);
+      return 0;
+    }
+
+    case 'dismiss': {
+      const positional = argv.filter((a) => !a.startsWith('-'));
+      const wanted = positional[1];
+      if (!wanted) {
+        console.error('dismiss: pass a task id.');
+        return 1;
+      }
+      const { result } = store.update(target, (s) => {
+        const match = s.tasks.find((t) => t.id === wanted || t.id.endsWith(wanted));
+        if (!match) return { ok: false, reason: 'not_found', skipWrite: true };
+        return queue.dismissDeliveryUnknown(s, { taskId: match.id, at: now });
+      });
+      if (!result.ok) {
+        console.error(`dismiss: ${result.reason}`);
+        return 1;
+      }
+      console.log(`dismissed ${short(result.task.id)}`);
+      return 0;
+    }
+
     default: {
       console.error(`Unknown command: ${command}`);
-      console.error('Try: add | list | status | remove | clear | pause | resume | next | where');
+      console.error('Try: add | list | status | doctor | retry | dismiss | remove | clear | pause | resume | next | where');
       return 1;
     }
   }
@@ -267,9 +474,12 @@ function selftest() {
   assert(ended.promotion.ok && ended.promotion.task.text === 'first', 'turn end promotes the head of the queue');
   assert(state.dispatch && state.dispatch.text === 'first', 'hand-off slot carries the text');
 
-  queue.confirmDispatch(state, { taskId: state.dispatch.taskId });
-  assert(state.dispatch === null, 'confirming clears the hand-off slot');
-  assert(queue.activeTask(state).status === 'running', 'confirmed task is running');
+  queue.recordSubmitResolved(state, { taskId: state.dispatch.taskId });
+  assert(state.dispatch === null, 'resolving clears the hand-off slot');
+  assert(queue.activeTask(state).status === 'awaiting_start', 'resolved task waits for its own prompt');
+
+  queue.markPromptSubmitted(state, { sessionId: 's1', prompt: 'first' });
+  assert(queue.activeTask(state).status === 'running', 'the matching prompt start makes it running');
 
   const ended2 = queue.markTurnEnded(state, { sessionId: 's1' });
   assert(ended2.completed.length === 1, 'the running task completes on the next turn end');
